@@ -58,7 +58,7 @@ public class EnrollArgModel
         "RenewalPercentage",
         Required = false,
         Default = 20,
-        HelpText = "Renew when this percentage or less of the certificate's lifetime is left. The command does nothing when a valid certificate is already present."
+        HelpText = "Renew when this percentage or less of the certificate's lifetime is left. The command does nothing when a valid certificate from the same enrollment URL is already present."
     )]
     public int RenewalPercentage { get; set; } = 20;
 

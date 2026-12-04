@@ -1,3 +1,4 @@
+using System.Xml;
 using DotNetCertAuthSample.Managers;
 using DotNetCertAuthSample.Models;
 using DotNetCertAuthSample.Services;
@@ -103,7 +104,8 @@ public class PemToDerTests
     {
         byte[] expected = Enumerable.Range(0, 200).Select(value => (byte)value).ToArray();
         string body = Convert.ToBase64String(expected, Base64FormattingOptions.InsertLineBreaks);
-        string pem = $"-----BEGIN CERTIFICATE REQUEST-----\n{body}\n-----END CERTIFICATE REQUEST-----";
+        string pem =
+            $"-----BEGIN CERTIFICATE REQUEST-----\n{body}\n-----END CERTIFICATE REQUEST-----";
 
         Assert.Equal(expected, CertificateManager.PemToDer(pem));
     }
@@ -188,15 +190,17 @@ public class EnrollmentConfigServiceTests
     [Fact]
     public void Saved_Settings_Survive_A_Round_Trip()
     {
-        string path = Path.Combine(
-            Path.GetTempPath(),
-            $"ezca-enrollment-{Guid.NewGuid():N}.json"
-        );
+        string path = Path.Combine(Path.GetTempPath(), $"ezca-enrollment-{Guid.NewGuid():N}.json");
         EnrollmentConfigService service = new();
         try
         {
             service.Save(
-                new EnrollmentConfig { Url = ProfileUrl, LastIssuedThumbprint = "ABCDEF" },
+                new EnrollmentConfig
+                {
+                    Url = ProfileUrl,
+                    LastIssuedThumbprint = "ABCDEF",
+                    LastIssuedUrl = OtherProfileUrl,
+                },
                 path,
                 NullLogger.Instance
             );
@@ -205,6 +209,7 @@ public class EnrollmentConfigServiceTests
 
             Assert.Equal(ProfileUrl, loaded.Url);
             Assert.Equal("ABCDEF", loaded.LastIssuedThumbprint);
+            Assert.Equal(OtherProfileUrl, loaded.LastIssuedUrl);
         }
         finally
         {
@@ -272,11 +277,214 @@ public class EnrollmentConfigServiceTests
         Assert.Equal("https://from-file.example.com", values.Url);
     }
 
+    [Fact]
+    public void A_Certificate_From_Another_Profile_Is_Not_Taken_For_This_Ones()
+    {
+        EnrollmentConfig config = new()
+        {
+            Url = ProfileUrl,
+            LastIssuedThumbprint = "ABCDEF",
+            LastIssuedUrl = OtherProfileUrl,
+        };
+
+        Assert.False(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+    }
+
+    [Fact]
+    public void Saving_Another_Url_Over_A_File_From_An_Earlier_Build_Keeps_Where_Its_Certificate_Came_From()
+    {
+        // A file from before the issuing URL was recorded, with the certificate the old profile
+        // issued, as the installer finds it when it is run again with another profile's URL.
+        EnrollmentConfig config = new() { Url = OtherProfileUrl, LastIssuedThumbprint = "ABCDEF" };
+
+        EnrollmentConfigService.SaveUrl(config, ProfileUrl);
+
+        Assert.Equal(ProfileUrl, config.Url);
+        Assert.Equal(OtherProfileUrl, config.LastIssuedUrl);
+        Assert.False(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+    }
+
+    [Fact]
+    public void A_Switched_Device_Keeps_Enrolling_Until_The_New_Profile_Issues_And_Then_Stops()
+    {
+        // The installer run again with another profile's URL, over a file from an earlier build.
+        EnrollmentConfig config = new() { Url = OtherProfileUrl, LastIssuedThumbprint = "ABCDEF" };
+        EnrollmentConfigService.SaveUrl(config, ProfileUrl);
+
+        // An enrollment that fails leaves the old certificate recorded, so the next run tries again.
+        Assert.False(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+
+        EnrollmentConfigService.RecordIssuedCertificate(config, ProfileUrl, "FEDCBA", "CN=device");
+
+        // Once the new profile has issued, the daily run has nothing to do.
+        Assert.True(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+        Assert.Equal(ProfileUrl, config.LastIssuedUrl);
+        Assert.Equal("FEDCBA", config.LastIssuedThumbprint);
+    }
+
+    [Fact]
+    public void An_Ad_Hoc_Enrollment_From_Another_Url_Does_Not_Repoint_The_Device()
+    {
+        EnrollmentConfig config = new() { Url = ProfileUrl, LastIssuedThumbprint = "ABCDEF" };
+
+        EnrollmentConfigService.RecordIssuedCertificate(
+            config,
+            OtherProfileUrl,
+            "FEDCBA",
+            "CN=device"
+        );
+
+        Assert.Equal(ProfileUrl, config.Url);
+        Assert.False(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+    }
+
+    [Fact]
+    public void Saving_A_Url_Keeps_A_Recorded_Origin()
+    {
+        // After an ad-hoc enrollment from the other profile, saving that profile's URL makes the
+        // certificate it issued current; overwriting its origin with the old URL would not.
+        EnrollmentConfig config = new()
+        {
+            Url = ProfileUrl,
+            LastIssuedThumbprint = "ABCDEF",
+            LastIssuedUrl = OtherProfileUrl,
+        };
+
+        EnrollmentConfigService.SaveUrl(config, OtherProfileUrl);
+
+        Assert.Equal(OtherProfileUrl, config.LastIssuedUrl);
+        Assert.True(EnrollmentConfigService.WasLastCertificateIssuedFor(config, OtherProfileUrl));
+    }
+
+    [Fact]
+    public void A_Hand_Enrolled_Device_Keeps_The_Url_It_Enrolled_With()
+    {
+        EnrollmentConfig config = new();
+
+        EnrollmentConfigService.RecordIssuedCertificate(config, ProfileUrl, "FEDCBA", "CN=device");
+
+        Assert.Equal(ProfileUrl, config.Url);
+        Assert.True(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+    }
+
+    [Fact]
+    public void A_File_From_An_Earlier_Build_Is_Taken_To_Be_From_Its_Saved_Url()
+    {
+        // Upgrading the client must not make every device enroll again.
+        EnrollmentConfig config = new() { Url = ProfileUrl, LastIssuedThumbprint = "ABCDEF" };
+
+        Assert.True(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+    }
+
+    [Fact]
+    public void Saving_The_Same_Url_Again_Keeps_The_Certificate_Current()
+    {
+        EnrollmentConfig config = new() { Url = ProfileUrl, LastIssuedThumbprint = "ABCDEF" };
+
+        EnrollmentConfigService.SaveUrl(config, ProfileUrl);
+
+        Assert.True(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+    }
+
+    [Fact]
+    public void Saving_A_Url_Before_Any_Certificate_Records_No_Origin()
+    {
+        EnrollmentConfig config = new() { Url = OtherProfileUrl };
+
+        EnrollmentConfigService.SaveUrl(config, ProfileUrl);
+
+        Assert.Equal(ProfileUrl, config.Url);
+        Assert.Null(config.LastIssuedUrl);
+    }
+
+    [Fact]
+    public void A_Certificate_Of_Unknown_Origin_Counts_As_Current()
+    {
+        EnrollmentConfig config = new() { LastIssuedThumbprint = "ABCDEF" };
+
+        Assert.True(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+    }
+
+    [Theory]
+    [InlineData(ProfileUrl + "/")]
+    [InlineData(" " + ProfileUrl + " ")]
+    [InlineData(
+        "HTTPS://PORTAL.EZCA.IO/api/enroll/device/"
+            + "11111111-1111-1111-1111-111111111111/"
+            + "22222222-2222-2222-2222-222222222222/"
+            + "33333333-3333-3333-3333-333333333333"
+    )]
+    public void The_Same_Profile_Spelled_Differently_Is_The_Same_Url(string sameProfileUrl)
+    {
+        EnrollmentConfig config = new()
+        {
+            Url = ProfileUrl,
+            LastIssuedThumbprint = "ABCDEF",
+            LastIssuedUrl = sameProfileUrl,
+        };
+
+        Assert.True(EnrollmentConfigService.WasLastCertificateIssuedFor(config, ProfileUrl));
+    }
+
     private const string ProfileUrl =
         "https://portal.ezca.io/api/enroll/device/"
         + "11111111-1111-1111-1111-111111111111/"
         + "22222222-2222-2222-2222-222222222222/"
         + "33333333-3333-3333-3333-333333333333";
+
+    private const string OtherProfileUrl =
+        "https://portal.ezca.io/api/enroll/device/"
+        + "11111111-1111-1111-1111-111111111111/"
+        + "44444444-4444-4444-4444-444444444444/"
+        + "55555555-5555-5555-5555-555555555555";
+}
+
+public class EnrollmentTaskDefinitionTests
+{
+    [Fact]
+    public void The_Task_File_Is_Utf16_So_Schtasks_Can_Register_It()
+    {
+        // The installer registers the task with schtasks.exe /XML, which refuses a UTF-8 file as
+        // malformed, so a checkout that turned it back into UTF-8 would fail every install.
+        byte[] taskFileBytes = File.ReadAllBytes(FindTaskFile());
+
+        Assert.True(
+            taskFileBytes.Length > 2 && taskFileBytes[0] == 0xFF && taskFileBytes[1] == 0xFE,
+            "EnrollmentTask.xml must be checked out as UTF-16 LE with a byte order mark; "
+                + "see .gitattributes"
+        );
+        XmlDocument taskDocument = new();
+        using (MemoryStream taskFileStream = new(taskFileBytes))
+        {
+            taskDocument.Load(taskFileStream);
+        }
+
+        Assert.Equal("Task", taskDocument.DocumentElement?.LocalName);
+        Assert.Equal(
+            "UTF-16",
+            (taskDocument.FirstChild as XmlDeclaration)?.Encoding,
+            ignoreCase: true
+        );
+    }
+
+    private static string FindTaskFile()
+    {
+        DirectoryInfo? directory = new(AppContext.BaseDirectory);
+        while (directory != null)
+        {
+            string candidate = Path.Combine(directory.FullName, "Installer", "EnrollmentTask.xml");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            directory = directory.Parent;
+        }
+
+        throw new FileNotFoundException(
+            "Installer/EnrollmentTask.xml was not found above " + AppContext.BaseDirectory
+        );
+    }
 }
 
 public class DeviceAttestorTests

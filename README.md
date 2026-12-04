@@ -94,7 +94,8 @@ joined device can also hold a certificate from Windows autoenrollment; the two a
 coexist, for example while moving off Active Directory.
 
 `enroll` is also the renewal path: it checks the certificate it already has and does nothing unless
-that certificate is within `--RenewalPercentage` of expiry. Renewing therefore re-proves the
+that certificate is within `--RenewalPercentage` of expiry, or came from another enrollment URL
+than the one this run uses. Renewing therefore re-proves the
 device's identity, so a device that has been disabled or deleted in Entra ID stops getting
 certificates rather than renewing on the strength of the certificate it already has. Run it from a
 scheduled task at startup and daily; the installer below sets that up.
@@ -198,6 +199,11 @@ the scheduled task next runs. The
 install directory is fixed, because a scheduled task definition is not formatted by Windows
 Installer and so has to name the executable by path.
 
+To move a device to another profile or CA, run the installer again with the new profile's
+`ENROLLURL`, or run `enroll --Url <new URL> --SaveConfig` as SYSTEM. The device enrolls from the
+new profile straight away, even though its current certificate is far from expiry. The old
+certificate stays in the store until it expires or you remove it.
+
 ### How a run knows whether there is anything to do
 
 `enroll` records the thumbprint of the certificate it installed in the same configuration file and
@@ -206,6 +212,13 @@ client chooses the subject: a name search would both match certificates this com
 (reporting success without enrolling) and miss the one it did (enrolling again every day). The
 thumbprint is written whether or not `--SaveConfig` was passed, since it is state rather than
 configuration.
+
+It also records the enrollment URL that certificate came from. A certificate from another URL
+doesn't count, so a run against a different URL enrolls even without `--Force`. That includes an
+ad-hoc `enroll --Url <other URL>` without `--SaveConfig`: it enrolls from that URL but doesn't
+change the saved one, so the next scheduled run enrolls from the saved URL again. A configuration
+file from a build that didn't record the URL is taken to be from its saved URL, and when
+`--SaveConfig` replaces that URL, the old one is kept as the certificate's origin.
 
 ### Protecting the configuration
 
