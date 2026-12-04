@@ -1021,7 +1021,7 @@ public class CertificateManager(
                 // Saved before enrolling rather than after: the URL is just as valid when this run
                 // cannot reach EZCA, and the installer wants the scheduled task to be able to
                 // retry on a machine that was offline while it was being set up.
-                config.Url = values.Url;
+                EnrollmentConfigService.SaveUrl(config, values.Url!);
                 configService.Save(config, values.ConfigFile, _logger);
             }
 
@@ -1043,8 +1043,9 @@ public class CertificateManager(
 
             bool exportable = ShouldMakePrivateKeyExportable(values.Path);
             // EZCA builds the subject from the attested identity, so this one only ever reaches
-            // the CSR, which the server reads for its public key.
-            string subjectName = CertUtils.EnsureDistinguishedName(GetComputerSubjectName());
+            // the CSR, which the server reads for its public key. It is not looked up in Active
+            // Directory: that lookup fails, and says so, on every device that is only Entra joined.
+            string subjectName = CertUtils.EnsureDistinguishedName(GetFQDN());
             List<string> sans = [GetFQDN()];
             LogInformation(
                 $"Creating a {values.KeyLength} bit key and certificate request for {subjectName}"
@@ -1119,15 +1120,12 @@ public class CertificateManager(
         X509Certificate2 certificate
     )
     {
-        config.LastIssuedThumbprint = certificate.Thumbprint;
-        config.LastIssuedSubject = certificate.Subject;
-        if (string.IsNullOrWhiteSpace(config.Url))
-        {
-            // Filled in only when nothing is recorded yet, never overwritten. A machine that was
-            // enrolled by hand still has to be able to renew unattended, but an ad-hoc run
-            // against a test endpoint must not repoint a machine that is already configured.
-            config.Url = values.Url;
-        }
+        EnrollmentConfigService.RecordIssuedCertificate(
+            config,
+            values.Url!,
+            certificate.Thumbprint,
+            certificate.Subject
+        );
 
         try
         {
@@ -1210,6 +1208,14 @@ public class CertificateManager(
     {
         if (string.IsNullOrWhiteSpace(config.LastIssuedThumbprint))
         {
+            return false;
+        }
+
+        if (!EnrollmentConfigService.WasLastCertificateIssuedFor(config, values.Url!))
+        {
+            LogInformation(
+                $"Certificate {config.LastIssuedThumbprint} came from another enrollment URL, so this machine needs one from {values.Url}"
+            );
             return false;
         }
 

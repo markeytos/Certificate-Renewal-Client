@@ -29,12 +29,9 @@ jobs:
       - name: Install SignTool
         run: dotnet tool install --global  AzureSignTool
       - name: Install WiX
-        # Pinned: the installer names WiX's internal custom action binaries (Wix4UtilCA_X64 /
-        # Wix4UtilCA_A64), and a major version bump renames them, which would break the release
-        # build with no change in this repository.
         run: |
-          dotnet tool install --global wix --version 7.0.0
-          wix extension add -g WixToolset.Util.wixext/7.0.1
+          dotnet tool install --global wix --version 6.0.2
+          wix extension add -g WixToolset.Util.wixext/6.0.2
       - name: Add msbuild to PATH
         uses: microsoft/setup-msbuild@v2
       - name: Run Powershell Script
@@ -158,6 +155,13 @@ jobs:
           mv ./artifacts/windows-binary-arm64/EZCACertManager.exe ./artifacts/windows-binary-arm64/EZCACertManager-arm64.exe
           gh release upload ezca-client-v${{ inputs.version }} ./artifacts/windows-binary-x64/EZCACertManager-x64.exe --repo ${{ github.repository }}
           gh release upload ezca-client-v${{ inputs.version }} ./artifacts/windows-binary-arm64/EZCACertManager-arm64.exe --repo ${{ github.repository }}
+
+      - name: Upload Windows Installers
+        run: |
+          mv ./artifacts/windows-installer-x64/EZCACertManager.msi ./artifacts/windows-installer-x64/EZCACertManager-x64.msi
+          mv ./artifacts/windows-installer-arm64/EZCACertManager.msi ./artifacts/windows-installer-arm64/EZCACertManager-arm64.msi
+          gh release upload ezca-client-v${{ inputs.version }} ./artifacts/windows-installer-x64/EZCACertManager-x64.msi --repo ${{ github.repository }}
+          gh release upload ezca-client-v${{ inputs.version }} ./artifacts/windows-installer-arm64/EZCACertManager-arm64.msi --repo ${{ github.repository }}
 
       - name: Upload macOS Binary
         run: gh release upload ezca-client-v${{ inputs.version }} ./artifacts/macos-binary/EZCACertManager.zip --repo ${{ github.repository }}

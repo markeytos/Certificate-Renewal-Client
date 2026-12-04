@@ -8,7 +8,7 @@
 
   Silent install, with the enrollment URL the Keytos portal shows for the Entra profile:
 
-    msiexec /i EZCACertManager.msi /qn ENROLLURL="https://portal.ezca.io/api/enroll/device/<tenant>/<ca>/<profile>"
+    msiexec /i EZCACertManager-x64.msi /qn ENROLLURL="https://portal.ezca.io/api/enroll/device/<tenant>/<ca>/<profile>"
 
   ENROLLURL is a URL, not a secret, which is the point of this enrollment path: the device proves
   who it is with its own Entra device registration, so nothing here needs protecting.

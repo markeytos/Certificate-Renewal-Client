@@ -33,6 +33,14 @@ public class EnrollmentConfig
 
     [JsonPropertyName("lastIssuedSubject")]
     public string? LastIssuedSubject { get; set; }
+
+    /// <summary>
+    /// The enrollment URL the last issued certificate came from. A device moved to another
+    /// profile or CA has to enroll there, however much lifetime its old certificate has left.
+    /// Files written before this was recorded don't have it.
+    /// </summary>
+    [JsonPropertyName("lastIssuedUrl")]
+    public string? LastIssuedUrl { get; set; }
 }
 
 public interface IEnrollmentConfigService
@@ -674,5 +682,96 @@ public class EnrollmentConfigService : IEnrollmentConfigService
         {
             values.Url = config.Url;
         }
+    }
+
+    /// <summary>
+    /// Points the configuration at another enrollment URL. A file written before the issuing URL
+    /// was recorded only knows its certificate came from the URL saved at the time, so that URL is
+    /// kept as the certificate's origin before it is replaced. Otherwise the old certificate would
+    /// pass for one the new profile issued, and the device would not enroll there until renewal.
+    /// </summary>
+    public static void SaveUrl(EnrollmentConfig config, string enrollmentUrl)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentException.ThrowIfNullOrWhiteSpace(enrollmentUrl);
+        if (
+            !string.IsNullOrWhiteSpace(config.LastIssuedThumbprint)
+            && string.IsNullOrWhiteSpace(config.LastIssuedUrl)
+        )
+        {
+            config.LastIssuedUrl = config.Url;
+        }
+
+        config.Url = enrollmentUrl;
+    }
+
+    /// <summary>
+    /// Records the certificate an enrollment from this URL installed. The URL it came from is
+    /// recorded too, so that once a device has enrolled with a new profile the next run doesn't
+    /// take the profile it left for the one it uses and enroll again every day.
+    /// </summary>
+    public static void RecordIssuedCertificate(
+        EnrollmentConfig config,
+        string enrollmentUrl,
+        string thumbprint,
+        string subject
+    )
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentException.ThrowIfNullOrWhiteSpace(enrollmentUrl);
+        ArgumentException.ThrowIfNullOrWhiteSpace(thumbprint);
+        config.LastIssuedThumbprint = thumbprint;
+        config.LastIssuedSubject = subject;
+        config.LastIssuedUrl = enrollmentUrl;
+        if (string.IsNullOrWhiteSpace(config.Url))
+        {
+            // Filled in only when nothing is recorded yet, never overwritten. A machine that was
+            // enrolled by hand still has to be able to renew unattended, but an ad-hoc run
+            // against a test endpoint must not repoint a machine that is already configured.
+            config.Url = enrollmentUrl;
+        }
+    }
+
+    /// <summary>
+    /// Whether the recorded certificate came from this enrollment URL. When nothing says where it
+    /// came from, it is taken to be from this URL, so upgrading the client doesn't make every
+    /// device enroll again.
+    /// </summary>
+    public static bool WasLastCertificateIssuedFor(EnrollmentConfig config, string enrollmentUrl)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentException.ThrowIfNullOrWhiteSpace(enrollmentUrl);
+        string? issuingUrl = string.IsNullOrWhiteSpace(config.LastIssuedUrl)
+            ? config.Url
+            : config.LastIssuedUrl;
+        if (string.IsNullOrWhiteSpace(issuingUrl))
+        {
+            return true;
+        }
+
+        return IsSameEnrollmentUrl(issuingUrl, enrollmentUrl);
+    }
+
+    internal static bool IsSameEnrollmentUrl(string firstUrl, string secondUrl)
+    {
+        if (
+            !Uri.TryCreate(firstUrl.Trim(), UriKind.Absolute, out Uri? firstUri)
+            || !Uri.TryCreate(secondUrl.Trim(), UriKind.Absolute, out Uri? secondUri)
+        )
+        {
+            return string.Equals(
+                firstUrl.Trim(),
+                secondUrl.Trim(),
+                StringComparison.OrdinalIgnoreCase
+            );
+        }
+
+        // The path ends in GUIDs, which EZCA reads without regard to case, and an admin may paste
+        // the URL with a trailing slash; neither names a different profile.
+        return string.Equals(
+            firstUri.GetLeftPart(UriPartial.Path).TrimEnd('/'),
+            secondUri.GetLeftPart(UriPartial.Path).TrimEnd('/'),
+            StringComparison.OrdinalIgnoreCase
+        );
     }
 }
