@@ -94,11 +94,23 @@ public class RenewAllExpiredCertificateTests
             string keyProvider = "",
             X509KeyUsageFlags? keyUsageFlags = null,
             bool makePrivateKeyExportable = false,
-            HashAlgorithmName? hashAlgorithm = null
+            HashAlgorithmName? hashAlgorithm = null,
+            string? challengePassword = null
         )
         {
             CreateCSRCallCount++;
             throw new InvalidOperationException("renewAll tried to renew the certificate.");
+        }
+
+        public void DiscardPendingRequest() { }
+
+        public X509Certificate2? GetCertificateByThumbprint(
+            string thumbprint,
+            bool localStore,
+            string? password = null
+        )
+        {
+            throw new NotSupportedException();
         }
 
         public List<X509Certificate2> GetCertificatesIssuedByCaSki(string caSki, bool localStore)
