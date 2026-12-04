@@ -1260,11 +1260,7 @@ public class CertificateManager(
     {
         try
         {
-            return certStoreService.GetCertificateByThumbprint(
-                thumbprint,
-                localStore,
-                password
-            );
+            return certStoreService.GetCertificateByThumbprint(thumbprint, localStore, password);
         }
         catch (Exception ex)
         {
@@ -1294,11 +1290,10 @@ public class CertificateManager(
     )
     {
         bool callerSupplied = !string.IsNullOrWhiteSpace(requestedKeyProvider);
-        string keyProvider = callerSupplied
-            ? requestedKeyProvider!
-            : makePrivateKeyExportable
-                ? KeyProviders.SoftwareKeyStorage
-                : KeyProviders.DefaultForDeviceCertificate();
+        string keyProvider =
+            callerSupplied ? requestedKeyProvider!
+            : makePrivateKeyExportable ? KeyProviders.SoftwareKeyStorage
+            : KeyProviders.DefaultForDeviceCertificate();
 
         while (true)
         {
@@ -1525,10 +1520,7 @@ public class CertificateManager(
             return url;
         }
 
-        int index = parsed.AbsolutePath.IndexOf(
-            pkcs7Segment,
-            StringComparison.OrdinalIgnoreCase
-        );
+        int index = parsed.AbsolutePath.IndexOf(pkcs7Segment, StringComparison.OrdinalIgnoreCase);
         if (index < 0)
         {
             return url;
@@ -1538,7 +1530,8 @@ public class CertificateManager(
         // text is not an endpoint spelling and must be left alone.
         UriBuilder corrected = new(parsed)
         {
-            Path = parsed.AbsolutePath[..index]
+            Path =
+                parsed.AbsolutePath[..index]
                 + staticSegment
                 + parsed.AbsolutePath[(index + pkcs7Segment.Length)..],
         };
@@ -1554,7 +1547,9 @@ public class CertificateManager(
     {
         try
         {
-            X509Certificate2 encryptionCertificate = SelectEncryptionCertificate(caCertificates);
+            X509Certificate2 encryptionCertificate = SelectTrustedEncryptionCertificate(
+                caCertificates
+            );
             LogInformation($"Encrypting the SCEP request for {encryptionCertificate.Subject}");
             X509Certificate bouncyCastleCACert = DotNetUtilities.FromX509Certificate(
                 encryptionCertificate
@@ -1662,7 +1657,9 @@ public class CertificateManager(
         X509Certificate2? cert = SelectIssuedCertificate(certCollection, request.GetPublicKey());
         if (cert == null)
         {
-            Exception ex = new("No end-entity certificate found in the SCEP response");
+            Exception ex = new(
+                "The SCEP response holds no certificate for the key this request was made with"
+            );
             LogError(ex);
             return 1;
         }
@@ -1919,9 +1916,12 @@ public class CertificateManager(
     /// Verifies the signature of a SCEP response. The response can be signed by
     /// the issuing CA or by an RA certificate, so every certificate GetCACert
     /// returned is offered as a possible signer on top of the ones the response
-    /// carries itself. A response that carries its own signer is only accepted
-    /// when that signer chains to one of the certificates GetCACert published,
-    /// so a certificate shipped with the response cannot vouch for itself.
+    /// carries itself. Whichever certificate signed it, the signer is only
+    /// accepted when it is the issuing CA or chains to it. GetScepCA validated
+    /// only the issuing CA against the machine trust store, so no other
+    /// certificate GetCACert returned is a trust anchor. The issuing CA's own
+    /// issuers are not anchors either: under a public root that would accept a
+    /// response signed by any certificate the root's other CAs issued.
     /// </summary>
     internal static void VerifyScepResponseSignature(
         SignedCms signedResponse,
@@ -1949,63 +1949,133 @@ public class CertificateManager(
             );
         }
 
+        X509Certificate2 issuingCa = SelectIssuingCaCertificate(caCertificates);
         foreach (SignerInfo signer in signedResponse.SignerInfos)
         {
-            // A signer that is not shipped with the response was resolved by
-            // CheckSignature out of the GetCACert certificates, so it is already
-            // one of them and needs no further anchoring.
-            if (signer.Certificate != null)
-            {
-                AssertSignerIsAnchoredToCA(
-                    signer.Certificate,
-                    caCertificates,
-                    signedResponse.Certificates
-                );
-            }
+            X509Certificate2 signerCertificate = FindSignerCertificate(signer, caCertificates);
+            AssertChainsToIssuingCa(
+                signerCertificate,
+                issuingCa,
+                caCertificates,
+                signedResponse.Certificates,
+                "The certificate that signed the SCEP response"
+            );
         }
     }
 
     /// <summary>
-    /// Makes sure the certificate that signed a SCEP response is one that
-    /// GetCACert published, or chains up to one of them. GetScepCA has already
-    /// validated the published issuing CA against the machine trust store, so
-    /// the published certificates are the trust anchor here and an unknown root
-    /// below them is not accepted on its own.
+    /// The certificate behind a signature. A signer that is not shipped with the
+    /// response was resolved by CheckSignature out of the GetCACert
+    /// certificates, so it is the one of them that verifies the signature.
     /// </summary>
-    private static void AssertSignerIsAnchoredToCA(
-        X509Certificate2 signerCertificate,
-        X509Certificate2Collection caCertificates,
-        X509Certificate2Collection responseCertificates
+    private static X509Certificate2 FindSignerCertificate(
+        SignerInfo signer,
+        X509Certificate2Collection caCertificates
     )
     {
-        if (caCertificates.Any(caCert => caCert.RawData.SequenceEqual(signerCertificate.RawData)))
+        if (signer.Certificate != null)
+        {
+            return signer.Certificate;
+        }
+
+        foreach (X509Certificate2 caCertificate in caCertificates)
+        {
+            try
+            {
+                signer.CheckSignature([caCertificate], true);
+                return caCertificate;
+            }
+            catch (CryptographicException)
+            {
+                // Not this certificate's signature; the next one is tried.
+            }
+        }
+
+        throw new Exception(
+            "Could not find the certificate that signed the SCEP response among the "
+                + "certificates published by the GetCACert operation of this SCEP URL ("
+                + DescribeCertificates(caCertificates)
+                + "). Refusing the response."
+        );
+    }
+
+    /// <summary>
+    /// Selects the certificate the SCEP request is encrypted to and makes sure it
+    /// is the issuing CA or chains to it. The request carries the challenge
+    /// password, so this keeps it from being encrypted to a certificate of
+    /// another PKI added to the GetCACert bundle. It does not tell the server's
+    /// RA apart from another certificate the same issuing CA issued.
+    /// </summary>
+    internal static X509Certificate2 SelectTrustedEncryptionCertificate(
+        X509Certificate2Collection caCertificates
+    )
+    {
+        X509Certificate2 encryptionCertificate = SelectEncryptionCertificate(caCertificates);
+        AssertChainsToIssuingCa(
+            encryptionCertificate,
+            SelectIssuingCaCertificate(caCertificates),
+            caCertificates,
+            [],
+            "The certificate the SCEP request would be encrypted to"
+        );
+        return encryptionCertificate;
+    }
+
+    /// <summary>
+    /// Makes sure a certificate is the issuing CA or chains up to it through the
+    /// GetCACert certificates and any others given. Any other certificate may
+    /// help build that chain but cannot end it, so a certificate of another PKI,
+    /// shipped with the response or added to the GetCACert bundle, cannot vouch
+    /// for itself.
+    /// </summary>
+    private static void AssertChainsToIssuingCa(
+        X509Certificate2 certificate,
+        X509Certificate2 issuingCa,
+        X509Certificate2Collection caCertificates,
+        X509Certificate2Collection otherCertificates,
+        string certificateDescription
+    )
+    {
+        if (IsSameCa(certificate, issuingCa))
         {
             return;
         }
 
         using X509Chain chain = new();
         chain.ChainPolicy.ExtraStore.AddRange(caCertificates);
-        chain.ChainPolicy.ExtraStore.AddRange(responseCertificates);
-        // The published certificates are the anchor, not the machine store, and
-        // their revocation status was checked when they were downloaded.
+        chain.ChainPolicy.ExtraStore.AddRange(otherCertificates);
+        // The issuing CA is the anchor, not the machine store, and its revocation
+        // status was checked when GetScepCA downloaded it.
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
         chain.ChainPolicy.VerificationFlags =
             X509VerificationFlags.AllowUnknownCertificateAuthority;
-        bool chainIsValid = chain.Build(signerCertificate);
-        bool anchoredToPublishedCA = chain.ChainElements.Any(element =>
-            caCertificates.Any(caCert => caCert.RawData.SequenceEqual(element.Certificate.RawData))
+        bool chainIsValid = chain.Build(certificate);
+        bool anchoredToIssuingCa = chain.ChainElements.Any(element =>
+            IsSameCa(element.Certificate, issuingCa)
         );
-        if (chainIsValid && anchoredToPublishedCA)
+        if (chainIsValid && anchoredToIssuingCa)
         {
             return;
         }
 
         throw new Exception(
-            $"The SCEP response was signed by {signerCertificate.Subject}, which does not chain to "
-                + "any of the certificates published by the GetCACert operation of this SCEP URL ("
-                + DescribeCertificates(caCertificates)
-                + "). Refusing the response."
+            $"{certificateDescription}, {certificate.Subject}, does not chain to the issuing CA "
+                + $"{issuingCa.Subject} published by the GetCACert operation of this SCEP URL. "
+                + "Refusing it."
         );
+    }
+
+    /// <summary>
+    /// True when both certificates are the same CA: same subject and same key.
+    /// A CA renewed with its key keeps both, and the chain builder may pick
+    /// either copy, while only that key can produce the links below it.
+    /// </summary>
+    private static bool IsSameCa(X509Certificate2 certificate, X509Certificate2 issuingCa)
+    {
+        return certificate.SubjectName.RawData.SequenceEqual(issuingCa.SubjectName.RawData)
+            && certificate
+                .PublicKey.ExportSubjectPublicKeyInfo()
+                .SequenceEqual(issuingCa.PublicKey.ExportSubjectPublicKeyInfo());
     }
 
     private static string DescribeCertificates(X509Certificate2Collection certs)
@@ -2018,6 +2088,9 @@ public class CertificateManager(
     /// The response is a degenerate PKCS#7 that may carry the full chain, and on
     /// an RA based endpoint other end entity certificates as well, so the issued
     /// certificate is identified by the public key that was sent in the CSR.
+    /// There is no fallback: any other certificate carries a key this machine
+    /// does not hold, so installing it could only leave a certificate nothing
+    /// can use in place of the one that was requested.
     /// </summary>
     internal static X509Certificate2? SelectIssuedCertificate(
         X509Certificate2Collection certs,
@@ -2027,11 +2100,9 @@ public class CertificateManager(
         byte[] requestedKey = SubjectPublicKeyInfoFactory
             .CreateSubjectPublicKeyInfo(requestPublicKey)
             .GetDerEncoded();
-        X509Certificate2? issuedCert = certs.FirstOrDefault(cert =>
+        return certs.FirstOrDefault(cert =>
             cert.PublicKey.ExportSubjectPublicKeyInfo().SequenceEqual(requestedKey)
         );
-        return issuedCert
-            ?? certs.OrderBy(cert => cert.NotBefore).LastOrDefault(cert => !IsCACertificate(cert));
     }
 
     private string GetComputerSubjectName()

@@ -303,8 +303,10 @@ public class ScepCaCertificateParsingTests
     }
 
     [Fact]
-    public void SelectIssuedCertificate_NoKeyMatch_FallsBackToEndEntityCertificate()
+    public void SelectIssuedCertificate_NoKeyMatch_ReturnsNoCertificate()
     {
+        // An end entity certificate for another key must not be installed as if it
+        // answered this request: the machine does not hold its key.
         using X509Certificate2 root = CreateRootCa("Fallback Root");
         using X509Certificate2 issuingCa = CreateSubordinateCa("Fallback Issuing CA", root);
         using X509Certificate2 issued = CreateEndEntity(
@@ -320,7 +322,6 @@ public class ScepCaCertificateParsingTests
             DotNetUtilities.GetRsaPublicKey(otherKey)
         );
 
-        Assert.NotNull(selected);
-        Assert.Equal(issued.Thumbprint, selected.Thumbprint);
+        Assert.Null(selected);
     }
 }
