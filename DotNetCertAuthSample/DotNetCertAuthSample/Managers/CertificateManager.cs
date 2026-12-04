@@ -199,6 +199,15 @@ public class CertificateManager(
                                 + " since it has already been rotated"
                         );
                     }
+                    else if (cert.NotAfter.ToUniversalTime() <= DateTime.UtcNow)
+                    {
+                        LogError(
+                            new(
+                                $"Certificate for {cert.Subject} with thumbprint {cert.Thumbprint} expired on {cert.NotAfter} and can't be renewed. If no newer certificate has replaced it, create a new one."
+                            )
+                        );
+                        result += 1;
+                    }
                     else
                     {
                         result += await RenewCertificatesAsync(cert, values, settings);
