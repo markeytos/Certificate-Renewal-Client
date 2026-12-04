@@ -201,15 +201,30 @@ public static class CertUtils
                     && NormalizeHex(authorityKeyId) == normalizedTargetSki;
             })
             .ToList();
-        List<X509Certificate2> expiredCertificates = certificates
-            .Where(x => x.NotAfter < DateTime.UtcNow.AddMonths(-1))
-            .ToList();
-        foreach (X509Certificate2 expiredCertificate in expiredCertificates)
+        DateTime utcNow = DateTime.UtcNow;
+        List<X509Certificate2> currentCertificates = new();
+        foreach (X509Certificate2 certificate in certificates)
         {
-            store.Remove(expiredCertificate);
+            if (IsExpiredLongEnoughToRemove(certificate.NotAfter, utcNow))
+            {
+                store.Remove(certificate);
+            }
+            else
+            {
+                currentCertificates.Add(certificate);
+            }
         }
         store.Close();
-        return certificates;
+        return currentCertificates;
+    }
+
+    /// <summary>
+    /// Certificates stay in the store for a month after they expire, so renewAll's rotation
+    /// records must outlive that month (see SettingsService.ShouldKeepRotationRecord).
+    /// </summary>
+    public static bool IsExpiredLongEnoughToRemove(DateTime notAfter, DateTime utcNow)
+    {
+        return notAfter < utcNow.AddMonths(-1);
     }
 
     public static string GetAuthorityKeyIdentifier(X509Certificate2 cert)
