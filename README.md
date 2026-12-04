@@ -184,13 +184,14 @@ ignored.
 
 ### Deploying it
 
-The Windows release includes `EZCACertManager.msi`, which installs the client to
+The Windows release includes an installer for each architecture, `EZCACertManager-x64.msi` and
+`EZCACertManager-arm64.msi`. It installs the client to
 `C:\Program Files\Keytos\EZCACertManager\` and registers a scheduled task that runs `enroll` as
 SYSTEM at startup and daily. Deploy it per device as a line-of-business app through Intune, or
 install it silently:
 
 ```powershell
-msiexec /i EZCACertManager.msi /qn ENROLLURL="https://portal.ezca.io/api/enroll/device/<tenant>/<ca>/<profile>"
+msiexec /i EZCACertManager-x64.msi /qn ENROLLURL="https://portal.ezca.io/api/enroll/device/<tenant>/<ca>/<profile>"
 ```
 
 `ENROLLURL` is written to the configuration file before the first enrollment is attempted, so a
@@ -235,7 +236,7 @@ Two things about this are worth knowing before a release:
   and both fail silently because the enrollment custom action returns `ignore`:
 
   ```powershell
-  msiexec /i EZCACertManager.msi /qn ENROLLURL="https://portal.ezca.io/api/enroll/device/<tenant>/<ca>/<profile>"
+  msiexec /i EZCACertManager-x64.msi /qn ENROLLURL="https://portal.ezca.io/api/enroll/device/<tenant>/<ca>/<profile>"
   icacls "C:\ProgramData\Keytos"
   Test-Path "C:\ProgramData\Keytos\EZCACertManager\enrollment.json"
   ```

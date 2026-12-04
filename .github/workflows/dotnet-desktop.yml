@@ -156,6 +156,13 @@ jobs:
           gh release upload ezca-client-v${{ inputs.version }} ./artifacts/windows-binary-x64/EZCACertManager-x64.exe --repo ${{ github.repository }}
           gh release upload ezca-client-v${{ inputs.version }} ./artifacts/windows-binary-arm64/EZCACertManager-arm64.exe --repo ${{ github.repository }}
 
+      - name: Upload Windows Installers
+        run: |
+          mv ./artifacts/windows-installer-x64/EZCACertManager.msi ./artifacts/windows-installer-x64/EZCACertManager-x64.msi
+          mv ./artifacts/windows-installer-arm64/EZCACertManager.msi ./artifacts/windows-installer-arm64/EZCACertManager-arm64.msi
+          gh release upload ezca-client-v${{ inputs.version }} ./artifacts/windows-installer-x64/EZCACertManager-x64.msi --repo ${{ github.repository }}
+          gh release upload ezca-client-v${{ inputs.version }} ./artifacts/windows-installer-arm64/EZCACertManager-arm64.msi --repo ${{ github.repository }}
+
       - name: Upload macOS Binary
         run: gh release upload ezca-client-v${{ inputs.version }} ./artifacts/macos-binary/EZCACertManager.zip --repo ${{ github.repository }}
 
