@@ -260,8 +260,9 @@ public class CertificateManager(
             string csr = CreateRenewalCSR(
                 cert,
                 values.LocalCertStore,
-                string.Empty,
-                makePrivateKeyExportable: false
+                requestedKeyProvider: null,
+                makePrivateKeyExportable: false,
+                defaultKeyProvider: KeyProviders.RenewAllDefault
             );
             LogInformation("Renewing certificate");
             EZCAClientClass ezcaClient = new(_httpClient, _logger, values.url);
@@ -366,7 +367,11 @@ public class CertificateManager(
                 values.LocalCertStore,
                 values.KeyProvider,
                 ShouldMakePrivateKeyExportable(values.Path),
-                values.KeyLength
+                KeyProviders.RenewDefault,
+                values.KeyLength,
+                // A key loaded from a file lives wherever .NET happened to import it, which says
+                // nothing about where the renewed key belongs.
+                keepCurrentKeyProvider: string.IsNullOrWhiteSpace(values.SourceFile)
             );
             LogInformation($"Renewing certificate");
             EZCAClientClass ezcaClient = new(_httpClient, _logger, values.url);
@@ -414,11 +419,20 @@ public class CertificateManager(
     private string CreateRenewalCSR(
         X509Certificate2 cert,
         bool localStore,
-        string keyProvider,
+        string? requestedKeyProvider,
         bool makePrivateKeyExportable,
-        int? keyLengthOverride = null
+        string defaultKeyProvider,
+        int? keyLengthOverride = null,
+        bool keepCurrentKeyProvider = true
     )
     {
+        string keyProvider = GetRenewalKeyProvider(
+            cert,
+            requestedKeyProvider,
+            makePrivateKeyExportable,
+            defaultKeyProvider,
+            keepCurrentKeyProvider
+        );
         X509KeyUsageFlags? keyUsages = null;
         foreach (X509Extension ext in cert.Extensions)
         {
@@ -434,20 +448,115 @@ public class CertificateManager(
         LogInformation(
             $"Creating CSR for certificate with a {keyLength} bit key and {hashAlgorithm.Name}"
         );
-        return certStoreService.CreateCSR(
-            cert.SubjectName.Name,
-            GetSubjectAlternativeNames(cert)
-                .Where(i => i.Type == SANTypes.DNSName)
-                .Select(i => i.Value)
-                .ToList(),
-            keyLength,
-            localStore,
-            [],
-            keyProvider,
-            keyUsages,
+        List<string> dnsNames = GetSubjectAlternativeNames(cert)
+            .Where(i => i.Type == SANTypes.DNSName)
+            .Select(i => i.Value)
+            .ToList();
+        string CreateWith(string provider) =>
+            certStoreService.CreateCSR(
+                cert.SubjectName.Name,
+                dnsNames,
+                keyLength,
+                localStore,
+                [],
+                provider,
+                keyUsages,
+                makePrivateKeyExportable,
+                hashAlgorithm
+            );
+
+        try
+        {
+            return CreateWith(keyProvider);
+        }
+        catch (Exception ex)
+        {
+            // A TPM that the renewal chose on its own (most only create 2048 bit RSA keys) gets
+            // the same software fallback a device enrollment gets. A provider the caller named
+            // is honored or the renewal fails.
+            bool callerSupplied = !string.IsNullOrWhiteSpace(requestedKeyProvider);
+            string? fallback = KeyProviders.FallbackFor(keyProvider, callerSupplied);
+            if (fallback == null)
+            {
+                throw;
+            }
+            certStoreService.DiscardPendingRequest();
+            LogWarning(
+                $"Could not create a {keyLength} bit key with '{keyProvider}': {ex.Message}. "
+                    + $"Falling back to '{fallback}'"
+            );
+            return CreateWith(fallback);
+        }
+    }
+
+    /// <summary>
+    /// The key provider for the renewed key: the one the caller named, otherwise the TPM or
+    /// software KSP when that is where the key being replaced lives, so that renewing such a
+    /// certificate does not quietly move its key elsewhere. Any other key gets the command's own
+    /// default, <paramref name="defaultKeyProvider"/> (see KeyProviders.ForRenewal).
+    /// </summary>
+    private string GetRenewalKeyProvider(
+        X509Certificate2 cert,
+        string? requestedKeyProvider,
+        bool makePrivateKeyExportable,
+        string defaultKeyProvider,
+        bool keepCurrentKeyProvider
+    )
+    {
+        if (!string.IsNullOrWhiteSpace(requestedKeyProvider))
+        {
+            return requestedKeyProvider;
+        }
+
+        if (!keepCurrentKeyProvider)
+        {
+            return KeyProviders.ForRenewal(null, makePrivateKeyExportable, defaultKeyProvider);
+        }
+
+        string? currentKeyProvider = KeyProviders.GetKeyProviderName(cert);
+        string keyProvider = KeyProviders.ForRenewal(
+            currentKeyProvider,
             makePrivateKeyExportable,
-            hashAlgorithm
+            defaultKeyProvider
         );
+        if (currentKeyProvider == null)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                LogInformation(
+                    $"Could not tell which key provider holds the key being renewed, using '{keyProvider}'"
+                );
+            }
+        }
+        else if (keyProvider.Equals(currentKeyProvider, StringComparison.OrdinalIgnoreCase))
+        {
+            LogInformation($"Keeping the renewed key in '{keyProvider}'");
+        }
+        else if (
+            currentKeyProvider.Equals(
+                KeyProviders.PlatformCrypto,
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
+        {
+            LogWarning(
+                $"The key being renewed is in the TPM, which cannot create a key that can be exported "
+                    + $"to the requested file, so the renewed key is created in '{keyProvider}'"
+            );
+        }
+        else
+        {
+            LogInformation(
+                $"The key being renewed is in '{currentKeyProvider}'. The renewed key is created in "
+                    + $"'{keyProvider}'"
+                    + (
+                        defaultKeyProvider == KeyProviders.RenewDefault
+                            ? "; pass --KeyProvider to choose a provider"
+                            : string.Empty
+                    )
+            );
+        }
+        return keyProvider;
     }
 
     /// <summary>
@@ -483,7 +592,7 @@ public class CertificateManager(
         return ShouldIncludePrivateKey(path);
     }
 
-    private async Task CheckAndSaveCertificateWithPrivateKeyToPathAsync(
+    internal async Task CheckAndSaveCertificateWithPrivateKeyToPathAsync(
         X509Certificate2 createdCert,
         string? path,
         string? password
@@ -600,18 +709,20 @@ public class CertificateManager(
                 bool passwordWasProvided = !string.IsNullOrWhiteSpace(password);
                 password = CertUtils.GetOrGeneratePasswordForCert(password);
                 certBytes = certToExport.Export(X509ContentType.Pfx, password);
+                // The private key and the password that opens it are readable by their owner
+                // only, from the moment each file exists.
                 if (!passwordWasProvided)
                 {
-                    await File.WriteAllTextAsync(passwordPath, password);
+                    OwnerOnlyFile.WriteAllText(passwordPath, password);
                     LogInformation($"Certificate private key password saved to {passwordPath}");
                 }
+                OwnerOnlyFile.WriteAllBytes(path, certBytes);
             }
             else
             {
                 certBytes = certToExport.Export(X509ContentType.Cert);
+                await File.WriteAllBytesAsync(path, certBytes);
             }
-
-            await File.WriteAllBytesAsync(path, certBytes);
         }
         else
         {
@@ -632,7 +743,16 @@ public class CertificateManager(
         string? directory = Path.GetDirectoryName(path);
         if (!string.IsNullOrWhiteSpace(directory) && !Directory.Exists(directory))
         {
-            Directory.CreateDirectory(directory);
+            // A folder made for a private key starts out readable by its owner only. One made
+            // for a certificate alone is left open, since servers usually read those.
+            if (ShouldIncludePrivateKey(path))
+            {
+                OwnerOnlyFile.CreateDirectory(directory);
+            }
+            else
+            {
+                Directory.CreateDirectory(directory);
+            }
         }
 
         return path;

@@ -43,6 +43,9 @@ public class UnifiedCertStoreServiceCsrTests
             string? password = null
         ) => throw new NotSupportedException();
 
+        public void RemoveCertificateFromStore(X509Certificate2 certificate, bool localStore) =>
+            throw new NotSupportedException();
+
         public void WriteCertificateWithPrivateKeyToStore(
             X509Certificate2 certificate,
             bool localStore,

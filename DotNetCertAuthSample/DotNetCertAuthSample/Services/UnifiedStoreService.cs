@@ -148,10 +148,14 @@ public class UnifiedStoreService : IStoreService
     {
         X509Store store = CertUtils.GetCertStore(localStore);
         store.Open(OpenFlags.ReadOnly);
+        // Not limited to certificates that validate: that needs an online revocation check,
+        // which a domain controller or an isolated server often cannot make, and then no
+        // certificate would ever match the template. The subject and issuer searches match
+        // without validation as well.
         X509Certificate2Collection certs = store.Certificates.Find(
             X509FindType.FindByTemplateName,
             templateName,
-            true
+            false
         );
         store.Close();
         return certs;
@@ -167,6 +171,13 @@ public class UnifiedStoreService : IStoreService
         X509Certificate2Collection certs = store.Certificates;
         store.Close();
         return certs;
+    }
+
+    public void RemoveCertificateFromStore(X509Certificate2 certificate, bool localStore)
+    {
+        using X509Store store = CertUtils.GetCertStore(localStore);
+        store.Open(OpenFlags.ReadWrite);
+        store.Remove(certificate);
     }
 
     public void WriteCertificateWithPrivateKeyToStore(

@@ -112,7 +112,7 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
 
     public List<X509Certificate2> GetCertificatesIssuedByCaSki(string caSki, bool localStore)
     {
-        return CertUtils.GetCACertificates(caSki, localStore);
+        return CertUtils.GetCACertificates(storeService, caSki, localStore);
     }
 
     public void DiscardPendingRequest()
@@ -239,7 +239,9 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
 
     public RSA ConvertToDotnetRSA(RsaPrivateCrtKeyParameters rsaParams)
     {
-        return DotNetUtilities.ToRSA(rsaParams);
+        // An in-memory key: DotNetUtilities.ToRSA would persist a CryptoAPI key container that
+        // nothing ever deletes, one per SCEP request.
+        return CertUtils.ToDotnetRsa(rsaParams);
     }
 
     private static CX509ExtensionAlternativeNames CreateSans(List<string> sans)

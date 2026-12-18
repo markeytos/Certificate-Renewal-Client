@@ -33,7 +33,7 @@ public class UnifiedCertStoreService(IStoreService storeService) : ICertStoreSer
     )
     {
         AsymmetricCipherKeyPair keyPair = GenerateKeyPair(keylength);
-        X509Name x509Name = new(subjectName);
+        X509Name x509Name = CertUtils.ParseSubjectName(subjectName);
         X509KeyUsage usage = ConvertDotnetKeyUsagesToBouncy(keyUsage);
         Pkcs10CertificationRequest pkcs10 = new(
             GetSignatureAlgorithm(keyPair, hashAlgorithm),
@@ -83,7 +83,7 @@ public class UnifiedCertStoreService(IStoreService storeService) : ICertStoreSer
 
     public List<X509Certificate2> GetCertificatesIssuedByCaSki(string caSki, bool localStore)
     {
-        return CertUtils.GetCACertificates(caSki, localStore);
+        return CertUtils.GetCACertificates(storeService, caSki, localStore);
     }
 
     public void DiscardPendingRequest()
@@ -108,21 +108,7 @@ public class UnifiedCertStoreService(IStoreService storeService) : ICertStoreSer
 
     public RSA ConvertToDotnetRSA(RsaPrivateCrtKeyParameters key)
     {
-        RSAParameters rsaParams = new()
-        {
-            Modulus = key.Modulus?.ToByteArrayUnsigned(),
-            Exponent = key.PublicExponent?.ToByteArrayUnsigned(),
-            D = key.Exponent?.ToByteArrayUnsigned(),
-            P = key.P?.ToByteArrayUnsigned(),
-            Q = key.Q.ToByteArrayUnsigned(),
-            DP = key.DP.ToByteArrayUnsigned(),
-            DQ = key.DQ.ToByteArrayUnsigned(),
-            InverseQ = key.QInv.ToByteArrayUnsigned(),
-        };
-
-        RSA rsa = RSA.Create();
-        rsa.ImportParameters(rsaParams);
-        return rsa;
+        return CertUtils.ToDotnetRsa(key);
     }
 
     public X509Certificate2 AddPrivateKeyToCertificate(

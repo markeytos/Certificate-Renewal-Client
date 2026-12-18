@@ -116,23 +116,46 @@ public static class CertUtils
         X509Certificate2? cert = null;
         if (certs.Count > 0)
         {
+            // The template and issuer narrow down the certificates that carry this subject. They
+            // never stand on their own: a store usually holds many certificates from one CA or
+            // template, and renewing (then binding) one issued to another subject is far worse
+            // than ignoring a filter. Each store matches them its own way, so the store is asked
+            // and its answer is intersected with the subject matches.
+            //
+            // The Windows and macOS stores also match a subject by substring, so "contoso.com"
+            // finds www.contoso.com too. Where the subject matches exactly, only those
+            // certificates are considered, before any filter gets to rule them out.
+            List<X509Certificate2> exactMatches = certs
+                .Where(i => MatchesSubjectDistinguishedName(i, subjectName))
+                .ToList();
+            List<X509Certificate2> subjectMatches =
+                exactMatches.Count > 0 ? exactMatches : [.. certs];
+            List<X509Certificate2> candidates = [.. subjectMatches];
             if (!string.IsNullOrWhiteSpace(templateName))
             {
-                cert = storeService
-                    .FindCertificatesByTemplate(templateName, localStore, password)
-                    .FirstOrDefault();
+                candidates = KeepCertificatesIn(
+                    candidates,
+                    storeService.FindCertificatesByTemplate(templateName, localStore, password)
+                );
             }
-            else if (!string.IsNullOrWhiteSpace(issuerName))
+            if (!string.IsNullOrWhiteSpace(issuerName))
             {
-                cert = storeService
-                    .FindCertificatesByIssuer(issuerName, localStore, password)
-                    .FirstOrDefault();
+                candidates = KeepCertificatesIn(
+                    candidates,
+                    storeService.FindCertificatesByIssuer(issuerName, localStore, password)
+                );
             }
-            cert ??=
-                certs
+            // When the filters rule out every certificate with this subject, the subject alone
+            // decides, which is what happened before whenever a filter matched nothing at all.
+            if (candidates.Count == 0)
+            {
+                candidates = subjectMatches;
+            }
+            cert =
+                candidates
                     .OrderByDescending(x => x.NotAfter)
                     .FirstOrDefault(i => MatchesSubjectDistinguishedName(i, subjectName))
-                ?? certs.OrderByDescending(x => x.NotAfter).First();
+                ?? candidates.OrderByDescending(x => x.NotAfter).First();
         }
         else
         {
@@ -176,12 +199,35 @@ public static class CertUtils
         return cert;
     }
 
+    private static List<X509Certificate2> KeepCertificatesIn(
+        List<X509Certificate2> candidates,
+        X509Certificate2Collection allowed
+    )
+    {
+        HashSet<string> allowedThumbprints = allowed
+            .Select(certificate => certificate.Thumbprint)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return candidates
+            .Where(certificate => allowedThumbprints.Contains(certificate.Thumbprint))
+            .ToList();
+    }
+
     public static X509Store GetCertStore(bool localStore)
     {
         return new X509Store(localStore ? StoreLocation.LocalMachine : StoreLocation.CurrentUser);
     }
 
-    public static List<X509Certificate2> GetCACertificates(string caSki, bool localStore)
+    /// <summary>
+    /// The certificates in the store that were issued by the CA with this subject key identifier.
+    /// The store is the one the certificates were installed through, which on Linux is a folder of
+    /// PFX files rather than a .NET X509Store. Certificates that expired long enough ago are left
+    /// out and, as far as the store allows, removed.
+    /// </summary>
+    public static List<X509Certificate2> GetCACertificates(
+        IStoreService storeService,
+        string caSki,
+        bool localStore
+    )
     {
         if (string.IsNullOrWhiteSpace(caSki))
         {
@@ -189,11 +235,8 @@ public static class CertUtils
         }
         string normalizedTargetSki = NormalizeHex(caSki);
 
-        using X509Store store = GetCertStore(localStore);
-        store.Open(OpenFlags.ReadWrite);
-
-        List<X509Certificate2> certificates = store
-            .Certificates.Cast<X509Certificate2>()
+        List<X509Certificate2> certificates = storeService
+            .GetAllCertificatesInStore(localStore)
             .Where(cert =>
             {
                 string authorityKeyId = GetAuthorityKeyIdentifier(cert);
@@ -205,17 +248,90 @@ public static class CertUtils
         List<X509Certificate2> currentCertificates = new();
         foreach (X509Certificate2 certificate in certificates)
         {
-            if (IsExpiredLongEnoughToRemove(certificate.NotAfter, utcNow))
-            {
-                store.Remove(certificate);
-            }
-            else
+            if (!IsExpiredLongEnoughToRemove(certificate.NotAfter, utcNow))
             {
                 currentCertificates.Add(certificate);
+                continue;
+            }
+
+            try
+            {
+                storeService.RemoveCertificateFromStore(certificate, localStore);
+            }
+            catch (Exception ex)
+                when (ex is CryptographicException or UnauthorizedAccessException or IOException)
+            {
+                // Clean up is a courtesy: the certificate is left out of the results either way,
+                // so a store that cannot be written to must not stop renewAll.
             }
         }
-        store.Close();
         return currentCertificates;
+    }
+
+    /// <summary>
+    /// The .NET form of a BouncyCastle RSA private key, held in memory only. RSAParameters wants
+    /// every field at its full length: D as long as the modulus, the CRT values half as long. A
+    /// BouncyCastle integer drops its leading zero bytes, so about one key in twenty has a field
+    /// that is a byte short, and ImportParameters refuses those. The key is never persisted, so
+    /// nothing is left behind in a key container (BouncyCastle's DotNetUtilities.ToRSA creates a
+    /// persisted CryptoAPI container on Windows).
+    /// </summary>
+    public static RSA ToDotnetRsa(Org.BouncyCastle.Crypto.Parameters.RsaPrivateCrtKeyParameters key)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        byte[] modulus = key.Modulus.ToByteArrayUnsigned();
+        int halfLength = (modulus.Length + 1) / 2;
+        RSAParameters parameters = new()
+        {
+            Modulus = modulus,
+            Exponent = key.PublicExponent.ToByteArrayUnsigned(),
+            D = ToFixedLength(key.Exponent, modulus.Length),
+            P = ToFixedLength(key.P, halfLength),
+            Q = ToFixedLength(key.Q, halfLength),
+            DP = ToFixedLength(key.DP, halfLength),
+            DQ = ToFixedLength(key.DQ, halfLength),
+            InverseQ = ToFixedLength(key.QInv, halfLength),
+        };
+
+        RSA rsa = RSA.Create();
+        try
+        {
+            rsa.ImportParameters(parameters);
+        }
+        catch
+        {
+            rsa.Dispose();
+            throw;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(parameters.D);
+            CryptographicOperations.ZeroMemory(parameters.P);
+            CryptographicOperations.ZeroMemory(parameters.Q);
+            CryptographicOperations.ZeroMemory(parameters.DP);
+            CryptographicOperations.ZeroMemory(parameters.DQ);
+            CryptographicOperations.ZeroMemory(parameters.InverseQ);
+        }
+        return rsa;
+    }
+
+    private static byte[] ToFixedLength(Org.BouncyCastle.Math.BigInteger value, int length)
+    {
+        byte[] bytes = value.ToByteArrayUnsigned();
+        if (bytes.Length == length)
+        {
+            return bytes;
+        }
+        if (bytes.Length > length)
+        {
+            throw new CryptographicException(
+                $"An RSA key field is {bytes.Length} bytes, longer than the {length} its key size allows."
+            );
+        }
+        byte[] padded = new byte[length];
+        bytes.CopyTo(padded, length - bytes.Length);
+        CryptographicOperations.ZeroMemory(bytes);
+        return padded;
     }
 
     /// <summary>
@@ -311,6 +427,18 @@ public static class CertUtils
         {
             return "CN=" + subjectName;
         }
+    }
+
+    /// <summary>
+    /// Parses a subject the way Windows CertEnroll does. A distinguished name string lists its
+    /// most specific part first ("CN=host, O=Contoso, C=US", which is also how .NET prints a
+    /// certificate's subject), while the encoded name starts from the least specific one, so the
+    /// string is read in reverse. Read in order, a renewal request would flip the subject of the
+    /// certificate it renews, and the same --SubjectName would encode differently on Windows.
+    /// </summary>
+    public static X509Name ParseSubjectName(string subjectName)
+    {
+        return new X509Name(true, subjectName);
     }
 
     public static string StoreString(bool localStore)
