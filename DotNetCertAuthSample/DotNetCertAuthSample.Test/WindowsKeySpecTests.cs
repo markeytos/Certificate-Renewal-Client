@@ -58,10 +58,34 @@ public class WindowsKeySpecTests
         Assert.Equal(AtNone, CreateKey(KeyProviders.SoftwareKeyStorage));
     }
 
-    [Fact]
-    public void A_Missing_Provider_Means_The_Default_Csp()
+    /// <summary>
+    /// renewAll names no provider. CertEnroll creates such a key in the software KSP, and its
+    /// renewed keys must stay there rather than move to the legacy CSP.
+    /// </summary>
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(null)]
+    public void A_Missing_Provider_Means_The_Software_Ksp(string? keyProvider)
     {
-        Assert.Equal(AtKeyExchange, CreateKey(""));
+        WindowsCertService service = new(new UnifiedStoreService());
+        try
+        {
+            service.CreateCSR(
+                "CN=dc01.contoso.com",
+                ["dc01.contoso.com"],
+                2048,
+                localStore: false,
+                ekus: ["1.3.6.1.5.5.7.3.1"],
+                keyProvider!
+            );
+            Assert.Equal(AtNone, service.PendingKeySpec);
+            Assert.Equal(KeyProviders.SoftwareKeyStorage, service.PendingProviderName);
+        }
+        finally
+        {
+            service.DiscardPendingRequest();
+        }
     }
 
     [Theory]

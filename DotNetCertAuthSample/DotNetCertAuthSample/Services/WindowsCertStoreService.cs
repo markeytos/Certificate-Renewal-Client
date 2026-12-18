@@ -117,6 +117,9 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
     /// </summary>
     internal int? PendingKeySpec => (int?)_certRequest?.PrivateKey.KeySpec;
 
+    /// <summary>The provider holding the pending request's key, for tests.</summary>
+    internal string? PendingProviderName => _certRequest?.PrivateKey.ProviderName;
+
     /// <summary>
     /// Points the key at <paramref name="keyProvider"/> with the provider type and key spec that
     /// provider needs. A legacy CryptoAPI CSP gets an AT_KEYEXCHANGE key: left alone CertEnroll
@@ -124,11 +127,15 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
     /// and IIS cannot use the certificate. A CNG key storage provider has no key spec and takes
     /// XCN_AT_NONE. The provider type has to be set before the name, or CertEnroll rejects a
     /// provider whose type differs from its default, such as the RSA SChannel CSP.
+    ///
+    /// No provider name means the software KSP, which is where CertEnroll creates the key when
+    /// it is given no name. renewAll names none, so its renewed keys stay CNG keys, as they
+    /// always were.
     /// </summary>
     internal static void ApplyKeyProvider(IX509PrivateKey privateKey, string? keyProvider)
     {
         string providerName = string.IsNullOrWhiteSpace(keyProvider)
-            ? KeyProviders.LegacyCsp
+            ? KeyProviders.SoftwareKeyStorage
             : keyProvider.Trim();
         // Only the named provider is looked up. Enumerating every installed one, as
         // CCspInformations.AddAvailableCsps does, takes seconds because the smart card CSP probes
@@ -148,10 +155,7 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
                 ex.HResult == NteBadProvider
                     ? "is not installed on this machine"
                     : $"could not be opened: {ex.Message}";
-            throw new ArgumentException(
-                $"The key provider '{providerName}' {reason}",
-                ex
-            );
+            throw new ArgumentException($"The key provider '{providerName}' {reason}", ex);
         }
 
         privateKey.ProviderType = provider.Type;
@@ -324,7 +328,9 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
         CAlternativeNames objAlternativeNames = new();
         CX509ExtensionAlternativeNames objExtensionAlternativeNames = new();
 
-        foreach (SubjectAlternativeNameEntry entry in SubjectAlternativeNameParser.ParseEntries(sans))
+        foreach (
+            SubjectAlternativeNameEntry entry in SubjectAlternativeNameParser.ParseEntries(sans)
+        )
         {
             objAlternativeNames.Add(CreateSan(entry));
         }
