@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 
 namespace DotNetCertAuthSample.Services;
@@ -6,12 +7,19 @@ public class LinuxStoreService : IStoreService
 {
     private readonly string _userStorePath;
     private readonly string _machineStorePath = "/etc/keytos/certs";
-    private readonly string _certEnding = "pfx";
+    private const string CertEnding = "pfx";
 
     public LinuxStoreService()
     {
         string homeDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         _userStorePath = Path.Combine(homeDir, "keytos", "certs");
+    }
+
+    /// <summary>Points the store at other folders, so tests do not touch the real ones.</summary>
+    internal LinuxStoreService(string userStorePath, string machineStorePath)
+    {
+        _userStorePath = userStorePath;
+        _machineStorePath = machineStorePath;
     }
 
     public X509Certificate2Collection FindCertificatesBySubject(
@@ -20,12 +28,11 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        ValidatePassword(password);
         string storePath = ValidateAndGetStorePath(localStore);
 
         return FindCertificates(
             storePath,
-            password!,
+            password,
             cert => CertUtils.MatchesSubjectDistinguishedName(cert, subjectName)
         );
     }
@@ -36,12 +43,11 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        ValidatePassword(password);
         string storePath = ValidateAndGetStorePath(localStore);
 
         return FindCertificates(
             storePath,
-            password!,
+            password,
             cert =>
                 cert.Extensions.FirstOrDefault(ext =>
                     ext.Oid != null
@@ -60,12 +66,11 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        ValidatePassword(password);
         string storePath = ValidateAndGetStorePath(localStore);
 
         return FindCertificates(
             storePath,
-            password!,
+            password,
             cert => CertUtils.MatchesIssuerDistinguishedName(cert, issuerName)
         );
     }
@@ -75,46 +80,72 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        ValidatePassword(password);
         string storePath = ValidateAndGetStorePath(localStore);
-        return FindCertificates(storePath, password!, _ => true);
+        return FindCertificates(storePath, password, _ => true);
     }
 
-    private static void ValidatePassword(string? password)
-    {
-        if (string.IsNullOrWhiteSpace(password))
-        {
-            throw new ArgumentException("Password must be provided for searches on Linux store");
-        }
-    }
-
-    private X509Certificate2Collection FindCertificates(
+    /// <summary>
+    /// Opens every PFX in the store, with the password the caller gave or, failing that, the one
+    /// this store saved next to it when it installed the certificate. Commands that never ask
+    /// for a password, such as renewAll, can only see the store through those saved passwords.
+    /// </summary>
+    private static X509Certificate2Collection FindCertificates(
         string storePath,
-        string password,
+        string? password,
         Func<X509Certificate2, bool> matchFunc
     )
     {
         X509Certificate2Collection matchingCerts = [];
-        foreach (string certFile in Directory.GetFiles(storePath, $"*.{_certEnding}"))
+        foreach (string certFile in Directory.GetFiles(storePath, $"*.{CertEnding}"))
         {
-            try
+            X509Certificate2? cert = LoadStoredCertificate(certFile, password);
+            if (cert != null && matchFunc(cert))
             {
-                X509Certificate2 cert = X509CertificateLoader.LoadPkcs12FromFile(
-                    certFile,
-                    password
-                );
-
-                if (matchFunc(cert))
-                {
-                    matchingCerts.Add(cert);
-                }
-            }
-            catch
-            {
-                continue;
+                matchingCerts.Add(cert);
             }
         }
         return matchingCerts;
+    }
+
+    private static X509Certificate2? LoadStoredCertificate(string certFile, string? password)
+    {
+        List<string> candidates = [];
+        if (!string.IsNullOrWhiteSpace(password))
+        {
+            candidates.Add(password);
+        }
+        string savedPasswordPath = GetPasswordPathForCertificateFile(certFile);
+        try
+        {
+            if (File.Exists(savedPasswordPath))
+            {
+                candidates.Add(File.ReadAllText(savedPasswordPath));
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Without its saved password the file can still open with the caller's one.
+        }
+
+        foreach (string candidate in candidates.Distinct(StringComparer.Ordinal))
+        {
+            try
+            {
+                return X509CertificateLoader.LoadPkcs12FromFile(certFile, candidate);
+            }
+            catch (CryptographicException)
+            {
+                // Wrong password, or not a PFX this store wrote: try the next one.
+            }
+        }
+        return null;
+    }
+
+    public void RemoveCertificateFromStore(X509Certificate2 certificate, bool localStore)
+    {
+        string storePath = GetStorePath(localStore);
+        File.Delete(Path.Combine(storePath, GetFileNameFromCertificate(certificate)));
+        File.Delete(Path.Combine(storePath, GetPasswordFileNameFromCertificate(certificate)));
     }
 
     public void WriteCertificateWithPrivateKeyToStore(
@@ -140,38 +171,33 @@ public class LinuxStoreService : IStoreService
         password = CertUtils.GetOrGeneratePasswordForCert(password);
         byte[] certBytes = certificate.Export(X509ContentType.Pfx, password);
 
-        File.WriteAllBytes(certPath, certBytes);
-        File.WriteAllText(passwordPath, password);
+        // Both files are readable by their owner only from the moment they exist: the PFX and
+        // the password that opens it sit side by side. The password goes first, so a PFX in the
+        // store always has its password next to it.
+        OwnerOnlyFile.WriteAllText(passwordPath, password);
+        OwnerOnlyFile.WriteAllBytes(certPath, certBytes);
 
         Console.WriteLine(
             $"Certificate installed at {certPath} with password stored at {passwordPath}"
         );
-
-        try
-        {
-            UnixFileMode fileInfo = new();
-            fileInfo = UnixFileMode.UserRead | UnixFileMode.UserWrite;
-#pragma warning disable CA1416 // Validate platform compatibility
-            File.SetUnixFileMode(certPath, fileInfo);
-            File.SetUnixFileMode(passwordPath, fileInfo);
-#pragma warning restore CA1416 // Validate platform compatibility
-        }
-        catch (Exception e)
-        {
-            Console.WriteLine(
-                $"Warning: Failed to set file permissions on {certPath}. Exception: {e.Message}"
-            );
-        }
     }
 
     private string GetFileNameFromCertificate(X509Certificate2 certificate)
     {
-        return $"{certificate.Thumbprint}.{_certEnding}";
+        return $"{certificate.Thumbprint}.{CertEnding}";
     }
 
     private static string GetPasswordFileNameFromCertificate(X509Certificate2 certificate)
     {
         return $"{certificate.Thumbprint}_password.txt";
+    }
+
+    private static string GetPasswordPathForCertificateFile(string certFile)
+    {
+        return Path.Combine(
+            Path.GetDirectoryName(certFile) ?? string.Empty,
+            $"{Path.GetFileNameWithoutExtension(certFile)}_password.txt"
+        );
     }
 
     private string GetStorePath(bool localStore)
@@ -203,9 +229,6 @@ public class LinuxStoreService : IStoreService
 
     private static void CreateDirectoryIfNotExists(string path)
     {
-        if (!Directory.Exists(path))
-        {
-            Directory.CreateDirectory(path);
-        }
+        OwnerOnlyFile.CreateDirectory(path);
     }
 }

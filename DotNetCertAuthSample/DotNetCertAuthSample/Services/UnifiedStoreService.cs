@@ -169,6 +169,13 @@ public class UnifiedStoreService : IStoreService
         return certs;
     }
 
+    public void RemoveCertificateFromStore(X509Certificate2 certificate, bool localStore)
+    {
+        using X509Store store = CertUtils.GetCertStore(localStore);
+        store.Open(OpenFlags.ReadWrite);
+        store.Remove(certificate);
+    }
+
     public void WriteCertificateWithPrivateKeyToStore(
         X509Certificate2 certificate,
         bool localStore,

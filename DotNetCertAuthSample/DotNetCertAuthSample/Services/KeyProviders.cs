@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+
 namespace DotNetCertAuthSample.Services;
 
 /// <summary>
@@ -38,6 +41,69 @@ public static class KeyProviders
     /// asked for by name is honored or the command fails, since silently using a weaker key than
     /// the one that was requested is worse than stopping.
     /// </summary>
+    /// <summary>
+    /// The provider holding the certificate's private key, or null when it has none, cannot be
+    /// opened, or the platform has no named providers. Only Windows keeps keys in providers.
+    /// </summary>
+    public static string? GetKeyProviderName(X509Certificate2 certificate)
+    {
+        ArgumentNullException.ThrowIfNull(certificate);
+        if (!OperatingSystem.IsWindows() || !certificate.HasPrivateKey)
+        {
+            return null;
+        }
+
+        try
+        {
+            using RSA? rsa = certificate.GetRSAPrivateKey();
+            switch (rsa)
+            {
+                case RSACng cng:
+                    return NullIfBlank(cng.Key.Provider?.Provider);
+                case RSACryptoServiceProvider csp:
+                    return NullIfBlank(csp.CspKeyContainerInfo.ProviderName);
+            }
+
+            using ECDsa? ecdsa = certificate.GetECDsaPrivateKey();
+            if (ecdsa is ECDsaCng ecdsaCng)
+            {
+                return NullIfBlank(ecdsaCng.Key.Provider?.Provider);
+            }
+        }
+        catch (CryptographicException)
+        {
+            // A key that cannot be opened says nothing about where it lives.
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The provider a renewal uses when the caller did not name one: the provider of the key it
+    /// replaces, or the legacy CSP this client has always used when that is unknown. A TPM key
+    /// cannot be exported, so when the renewed key has to go into a PFX it is created in the
+    /// software key storage provider instead, the same choice the device enrollment makes.
+    /// </summary>
+    public static string ForRenewal(string? currentKeyProvider, bool makePrivateKeyExportable)
+    {
+        if (string.IsNullOrWhiteSpace(currentKeyProvider))
+        {
+            return LegacyCsp;
+        }
+
+        if (
+            makePrivateKeyExportable
+            && currentKeyProvider.Equals(PlatformCrypto, StringComparison.OrdinalIgnoreCase)
+        )
+        {
+            return SoftwareKeyStorage;
+        }
+
+        return currentKeyProvider;
+    }
+
+    private static string? NullIfBlank(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value;
+
     public static string? FallbackFor(string keyProvider, bool callerSuppliedProvider)
     {
         if (callerSuppliedProvider || !OperatingSystem.IsWindows())

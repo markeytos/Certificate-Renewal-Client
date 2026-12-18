@@ -24,6 +24,8 @@ public interface IStoreService
         string? password = null
     );
 
+    void RemoveCertificateFromStore(X509Certificate2 certificate, bool localStore);
+
     void WriteCertificateWithPrivateKeyToStore(
         X509Certificate2 certificate,
         bool localStore,

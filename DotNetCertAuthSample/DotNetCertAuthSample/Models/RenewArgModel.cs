@@ -84,10 +84,11 @@ public class RenewArgModel
         'p',
         "KeyProvider",
         Required = false,
-        Default = "Microsoft Enhanced Cryptographic Provider v1.0",
-        HelpText = "Certificate Key Provider (Default: Microsoft Enhanced Cryptographic Provider v1.0)"
+        HelpText = "Certificate Key Provider (Default: the provider that holds the key of the "
+            + "certificate being renewed, so a TPM or KSP key stays there; Microsoft Enhanced "
+            + "Cryptographic Provider v1.0 when that cannot be read)"
     )]
-    public string KeyProvider { get; set; } = "Microsoft Enhanced Cryptographic Provider v1.0";
+    public string? KeyProvider { get; set; }
 
     [Option(
         "Path",

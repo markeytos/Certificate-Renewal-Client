@@ -37,6 +37,7 @@ Within the named site, a binding is only rebound when the certificate can actual
 - A binding whose host name the certificate covers is rebound. Names come from the certificate's DNS SANs, falling back to its common name, and a wildcard stands in for exactly one label, so `*.contoso.com` covers `www.contoso.com` but not `a.b.contoso.com` or `contoso.com`.
 - A binding with no host name (`*:443:`) is rebound, since it serves whatever reaches the site and the site was named explicitly.
 - A binding serving some other host name is left alone and named in the output, so a second site name sharing the same IIS site does not get pointed at a certificate that cannot serve it.
+- A binding without SNI is left alone, and named in the output, when another https binding without SNI (in any site) listens on the same IP address and port. HTTP.sys keeps one certificate per IP address and port for those, so changing it would change what the other binding serves too. Turn on SNI for the binding, or give it its own IP address or port.
 - If nothing in the site matches, the command fails and lists what it found rather than guessing.
 
 `renewAll` needs no flag. Every IIS https binding pointing at a certificate it renews is moved to the renewed certificate automatically, the same way RDP bindings are. Bindings that use the IIS Central Certificate Store are left alone, since those are managed by the store itself rather than by thumbprint.
