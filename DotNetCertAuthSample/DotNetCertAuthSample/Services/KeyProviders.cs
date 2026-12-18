@@ -78,27 +78,32 @@ public static class KeyProviders
     }
 
     /// <summary>
-    /// The provider a renewal uses when the caller did not name one: the provider of the key it
-    /// replaces, or the legacy CSP this client has always used when that is unknown. A TPM key
-    /// cannot be exported, so when the renewed key has to go into a PFX it is created in the
-    /// software key storage provider instead, the same choice the device enrollment makes.
+    /// The provider a renewal uses when the caller did not name one. A key in the TPM or the
+    /// software KSP stays there; a TPM key that has to be exported to a PFX moves to the software
+    /// KSP, since the TPM cannot export it. Every other key gets the legacy CSP this client has
+    /// always used: other CSPs are the same family, and a smart card or third party HSM provider
+    /// may need a PIN, refuse an exportable key, or not suit an unattended renewal, so keeping
+    /// such a key there is left to an explicit --KeyProvider.
     /// </summary>
     public static string ForRenewal(string? currentKeyProvider, bool makePrivateKeyExportable)
     {
-        if (string.IsNullOrWhiteSpace(currentKeyProvider))
-        {
-            return LegacyCsp;
-        }
-
         if (
-            makePrivateKeyExportable
-            && currentKeyProvider.Equals(PlatformCrypto, StringComparison.OrdinalIgnoreCase)
+            string.Equals(
+                currentKeyProvider,
+                SoftwareKeyStorage,
+                StringComparison.OrdinalIgnoreCase
+            )
         )
         {
             return SoftwareKeyStorage;
         }
 
-        return currentKeyProvider;
+        if (string.Equals(currentKeyProvider, PlatformCrypto, StringComparison.OrdinalIgnoreCase))
+        {
+            return makePrivateKeyExportable ? SoftwareKeyStorage : PlatformCrypto;
+        }
+
+        return LegacyCsp;
     }
 
     private static string? NullIfBlank(string? value) =>

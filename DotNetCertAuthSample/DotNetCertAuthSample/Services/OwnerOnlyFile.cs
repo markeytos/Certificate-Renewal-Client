@@ -6,14 +6,17 @@ using System.Text;
 namespace DotNetCertAuthSample.Services;
 
 /// <summary>
-/// Writes files that hold a private key or the password protecting one. Such a file is created
+/// Writes files that hold a private key or the password protecting one. A file this creates is
 /// readable by its owner only from the moment it exists: on Unix with mode 0600, on Windows with
 /// a protected ACL for the current account, SYSTEM and Administrators. Setting permissions after
 /// writing would leave a window in which another local user can open the file and keep the
-/// handle, and a file created in an existing folder would otherwise inherit that folder's
-/// permissions (C:\ grants every user read access). The content goes to a temporary file in the
-/// same folder that is then moved over the target, so an existing file is replaced as a whole
-/// and keeps no permissions of its own.
+/// handle, and a new file in an existing folder would otherwise inherit that folder's
+/// permissions (C:\ grants every user read access).
+///
+/// A file that already exists is rewritten in place and keeps its owner, permissions and ACL,
+/// and a symbolic link is followed. Those were set by whoever placed the file there, typically
+/// so that the service using the key can read it, and replacing them would lock that service
+/// out at its next restart.
 /// </summary>
 public static class OwnerOnlyFile
 {
@@ -24,28 +27,27 @@ public static class OwnerOnlyFile
 
     public static void WriteAllBytes(string path, byte[] content)
     {
-        string fullPath = Path.GetFullPath(path);
-        string directory =
-            Path.GetDirectoryName(fullPath)
-            ?? throw new ArgumentException($"'{path}' does not name a file.", nameof(path));
-        string temporaryPath = Path.Combine(
-            directory,
-            $".{Path.GetFileName(fullPath)}.{Guid.NewGuid():N}.tmp"
-        );
+        if (File.Exists(path))
+        {
+            File.WriteAllBytes(path, content);
+            return;
+        }
+
+        FileStream stream = CreateNew(path);
         try
         {
-            using (FileStream stream = CreateNew(temporaryPath))
+            using (stream)
             {
                 stream.Write(content);
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporaryPath, fullPath, overwrite: true);
         }
         catch
         {
+            // The file is ours and incomplete; leaving it would look like a usable key.
             try
             {
-                File.Delete(temporaryPath);
+                File.Delete(path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {

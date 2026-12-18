@@ -19,9 +19,14 @@ public class CertificateSelectionTests
     /// </summary>
     private sealed class InMemoryStore(
         List<X509Certificate2> certificates,
-        List<X509Certificate2>? templateMatches = null
+        List<X509Certificate2>? templateMatches = null,
+        bool substringSubjects = false
     ) : IStoreService
     {
+        /// <summary>
+        /// The Windows and macOS stores also match subjects by substring (FindBySubjectName),
+        /// which substringSubjects imitates.
+        /// </summary>
         public X509Certificate2Collection FindCertificatesBySubject(
             string subjectName,
             bool localStore,
@@ -30,6 +35,10 @@ public class CertificateSelectionTests
             [
                 .. certificates.Where(cert =>
                     CertUtils.MatchesSubjectDistinguishedName(cert, subjectName)
+                    || (
+                        substringSubjects
+                        && cert.Subject.Contains(subjectName, StringComparison.OrdinalIgnoreCase)
+                    )
                 ),
             ];
 
@@ -156,6 +165,37 @@ public class CertificateSelectionTests
         );
 
         Assert.Equal(both.Thumbprint, selected.Thumbprint);
+    }
+
+    /// <summary>
+    /// "contoso.com" is a substring of "www.contoso.com", so the Windows store returns both. The
+    /// issuer must not rule out the exact match and leave only the other subject.
+    /// </summary>
+    [Fact]
+    public void A_Substring_Match_Is_Not_Taken_Over_An_Exact_One()
+    {
+        using X509Certificate2 ezca = TestCertificates.CreateCa(Issuer);
+        using X509Certificate2 oldCa = TestCertificates.CreateCa("ZZ Old CA");
+        using X509Certificate2 exactFromOldCa = Leaf(oldCa, "contoso.com", 60);
+        using X509Certificate2 substringFromIssuer = Leaf(ezca, "www.contoso.com", 300);
+        InMemoryStore store = new([exactFromOldCa, substringFromIssuer], substringSubjects: true);
+
+        X509Certificate2 selected = CertUtils.GetCertFromStore(store, "contoso.com", false, Issuer);
+
+        Assert.Equal(exactFromOldCa.Thumbprint, selected.Thumbprint);
+    }
+
+    [Fact]
+    public void An_Exact_Match_From_The_Issuer_Wins_Over_A_Substring_Match()
+    {
+        using X509Certificate2 ezca = TestCertificates.CreateCa(Issuer);
+        using X509Certificate2 exact = Leaf(ezca, "contoso.com", 60);
+        using X509Certificate2 substring = Leaf(ezca, "www.contoso.com", 300);
+        InMemoryStore store = new([substring, exact], substringSubjects: true);
+
+        X509Certificate2 selected = CertUtils.GetCertFromStore(store, "contoso.com", false, Issuer);
+
+        Assert.Equal(exact.Thumbprint, selected.Thumbprint);
     }
 
     /// <summary>

@@ -41,27 +41,71 @@ public sealed class OwnerOnlyFileTests : IDisposable
         Assert.Single(Directory.GetFiles(_root));
     }
 
+    /// <summary>
+    /// An existing file was placed, and its permissions set, by whoever runs the service that
+    /// reads it, so a renewal rewrites it in place and leaves those permissions alone.
+    /// </summary>
     [Fact]
-    public void An_Existing_Open_File_Is_Replaced_By_An_Owner_Only_One()
+    public void An_Existing_File_Is_Rewritten_In_Place_And_Keeps_Its_Permissions()
     {
-        string path = Path.Combine(_root, "secret.pfx");
-        File.WriteAllText(path, "old content that anyone could read");
-        if (!OperatingSystem.IsWindows())
+        string path = Path.Combine(_root, "shared.pfx");
+        File.WriteAllText(path, "old content");
+        UnixFileMode? modeBefore = null;
+        string? aclBefore = null;
+        if (OperatingSystem.IsWindows())
+        {
+            aclBefore = new FileInfo(path)
+                .GetAccessControl()
+                .GetSecurityDescriptorSddlForm(
+                    System.Security.AccessControl.AccessControlSections.Access
+                );
+        }
+        else
         {
             File.SetUnixFileMode(
                 path,
-                UnixFileMode.UserRead
-                    | UnixFileMode.UserWrite
-                    | UnixFileMode.GroupRead
-                    | UnixFileMode.OtherRead
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead
             );
+            modeBefore = File.GetUnixFileMode(path);
         }
-        OwnerOnlyAssert.NotOwnerOnly(path);
 
         OwnerOnlyFile.WriteAllBytes(path, [1, 2, 3]);
 
         Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(path));
-        OwnerOnlyAssert.File(path);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(
+                aclBefore,
+                new FileInfo(path)
+                    .GetAccessControl()
+                    .GetSecurityDescriptorSddlForm(
+                        System.Security.AccessControl.AccessControlSections.Access
+                    )
+            );
+        }
+        else
+        {
+            Assert.Equal(modeBefore, File.GetUnixFileMode(path));
+        }
+        Assert.Single(Directory.GetFiles(_root));
+    }
+
+    [Fact]
+    public void A_Symbolic_Link_Is_Followed()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Creating a symbolic link on Windows needs a privilege tests do not have.");
+        }
+        string target = Path.Combine(_root, "real.pfx");
+        File.WriteAllText(target, "old content");
+        string link = Path.Combine(_root, "link.pfx");
+        File.CreateSymbolicLink(link, target);
+
+        OwnerOnlyFile.WriteAllBytes(link, [4, 5, 6]);
+
+        Assert.Equal(new byte[] { 4, 5, 6 }, File.ReadAllBytes(target));
+        Assert.NotNull(new FileInfo(link).LinkTarget);
     }
 
     [Fact]

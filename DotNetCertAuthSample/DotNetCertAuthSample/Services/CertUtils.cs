@@ -121,7 +121,16 @@ public static class CertUtils
             // template, and renewing (then binding) one issued to another subject is far worse
             // than ignoring a filter. Each store matches them its own way, so the store is asked
             // and its answer is intersected with the subject matches.
-            List<X509Certificate2> candidates = [.. certs];
+            //
+            // The Windows and macOS stores also match a subject by substring, so "contoso.com"
+            // finds www.contoso.com too. Where the subject matches exactly, only those
+            // certificates are considered, before any filter gets to rule them out.
+            List<X509Certificate2> exactMatches = certs
+                .Where(i => MatchesSubjectDistinguishedName(i, subjectName))
+                .ToList();
+            List<X509Certificate2> subjectMatches =
+                exactMatches.Count > 0 ? exactMatches : [.. certs];
+            List<X509Certificate2> candidates = [.. subjectMatches];
             if (!string.IsNullOrWhiteSpace(templateName))
             {
                 candidates = KeepCertificatesIn(
@@ -140,7 +149,7 @@ public static class CertUtils
             // decides, which is what happened before whenever a filter matched nothing at all.
             if (candidates.Count == 0)
             {
-                candidates = [.. certs];
+                candidates = subjectMatches;
             }
             cert =
                 candidates

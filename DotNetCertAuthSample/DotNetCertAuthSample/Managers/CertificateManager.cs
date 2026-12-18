@@ -439,26 +439,52 @@ public class CertificateManager(
         LogInformation(
             $"Creating CSR for certificate with a {keyLength} bit key and {hashAlgorithm.Name}"
         );
-        return certStoreService.CreateCSR(
-            cert.SubjectName.Name,
-            GetSubjectAlternativeNames(cert)
-                .Where(i => i.Type == SANTypes.DNSName)
-                .Select(i => i.Value)
-                .ToList(),
-            keyLength,
-            localStore,
-            [],
-            keyProvider,
-            keyUsages,
-            makePrivateKeyExportable,
-            hashAlgorithm
-        );
+        List<string> dnsNames = GetSubjectAlternativeNames(cert)
+            .Where(i => i.Type == SANTypes.DNSName)
+            .Select(i => i.Value)
+            .ToList();
+        string CreateWith(string provider) =>
+            certStoreService.CreateCSR(
+                cert.SubjectName.Name,
+                dnsNames,
+                keyLength,
+                localStore,
+                [],
+                provider,
+                keyUsages,
+                makePrivateKeyExportable,
+                hashAlgorithm
+            );
+
+        try
+        {
+            return CreateWith(keyProvider);
+        }
+        catch (Exception ex)
+        {
+            // A TPM that the renewal chose on its own (most only create 2048 bit RSA keys) gets
+            // the same software fallback a device enrollment gets. A provider the caller named
+            // is honored or the renewal fails.
+            bool callerSupplied = !string.IsNullOrWhiteSpace(requestedKeyProvider);
+            string? fallback = KeyProviders.FallbackFor(keyProvider, callerSupplied);
+            if (fallback == null)
+            {
+                throw;
+            }
+            certStoreService.DiscardPendingRequest();
+            LogWarning(
+                $"Could not create a {keyLength} bit key with '{keyProvider}': {ex.Message}. "
+                    + $"Falling back to '{fallback}'"
+            );
+            return CreateWith(fallback);
+        }
     }
 
     /// <summary>
-    /// The key provider for the renewed key: the one the caller named, otherwise the one holding
-    /// the key being replaced, so that renewing a TPM or KSP backed certificate does not quietly
-    /// move its key into the legacy software CSP.
+    /// The key provider for the renewed key: the one the caller named, otherwise the TPM or
+    /// software KSP when that is where the key being replaced lives, so that renewing such a
+    /// certificate does not quietly move its key into the legacy software CSP. Any other key
+    /// gets the legacy CSP default this client has always used (see KeyProviders.ForRenewal).
     /// </summary>
     private string GetRenewalKeyProvider(
         X509Certificate2 cert,
@@ -482,16 +508,28 @@ public class CertificateManager(
                 );
             }
         }
-        else if (keyProvider != currentKeyProvider)
+        else if (keyProvider.Equals(currentKeyProvider, StringComparison.OrdinalIgnoreCase))
+        {
+            LogInformation($"Keeping the renewed key in '{keyProvider}'");
+        }
+        else if (
+            currentKeyProvider.Equals(
+                KeyProviders.PlatformCrypto,
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
         {
             LogWarning(
-                $"The key being renewed is in '{currentKeyProvider}', which cannot create a key that "
-                    + $"can be exported to the requested file, so the renewed key is created in '{keyProvider}'"
+                $"The key being renewed is in the TPM, which cannot create a key that can be exported "
+                    + $"to the requested file, so the renewed key is created in '{keyProvider}'"
             );
         }
         else
         {
-            LogInformation($"Keeping the renewed key in '{keyProvider}'");
+            LogInformation(
+                $"The key being renewed is in '{currentKeyProvider}'. The renewed key is created in "
+                    + $"'{keyProvider}'; pass --KeyProvider to choose a provider"
+            );
         }
         return keyProvider;
     }

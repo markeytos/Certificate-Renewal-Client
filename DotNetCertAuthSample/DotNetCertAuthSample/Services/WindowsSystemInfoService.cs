@@ -170,7 +170,12 @@ public class WindowsSystemInfoService : ISystemInfoService
                 }
                 targets.Add(new(site, binding));
             }
-            List<string> sharedEndpointBindings = LeaveOutSharedEndpoints(manager, targets);
+            List<string> sharedEndpointBindings = ResolveSharedEndpoints(
+                manager,
+                targets,
+                certificateNames,
+                out List<string> movedAlongBindings
+            );
             if (targets.Count == 0)
             {
                 return new(
@@ -200,6 +205,12 @@ public class WindowsSystemInfoService : ISystemInfoService
             return new(
                 true,
                 $"IIS certificate set successfully for {DescribeAll(targets)}"
+                    + (
+                        movedAlongBindings.Count > 0
+                            ? $", including {string.Join(", ", movedAlongBindings)}, which share an "
+                                + "IP address and port without SNI and already served the same certificate"
+                            : string.Empty
+                    )
                     + DescribeSkipped(
                         centralCertStoreBindings,
                         foreignNameBindings,
@@ -292,51 +303,116 @@ public class WindowsSystemInfoService : ISystemInfoService
     }
 
     /// <summary>
-    /// Takes out of <paramref name="targets"/> every binding without SNI whose IP address and
-    /// port also serve an https binding that is not being changed, and describes them. HTTP.sys
-    /// keeps a single certificate per IP address and port for bindings without SNI, so setting
-    /// one of them hands the new certificate to every binding on that endpoint, including ones
-    /// in other sites or for names the certificate does not cover, while their own configuration
-    /// still names the old certificate.
+    /// HTTP.sys keeps a single certificate per IP address and port for bindings without SNI, so
+    /// setting it for one of them sets it for every binding on that endpoint, while their own
+    /// configuration still names the old certificate. Where every binding on such an endpoint
+    /// already serves the same certificate and names a host the new certificate covers (several
+    /// sites behind one wildcard or SAN certificate), they all move to the new certificate
+    /// together, as renewAll does. Otherwise the targets on that endpoint are taken out of
+    /// <paramref name="targets"/> and described, rather than change what the others serve.
     /// </summary>
-    private static List<string> LeaveOutSharedEndpoints(
+    private static List<string> ResolveSharedEndpoints(
         ServerManager manager,
-        List<BindingTarget> targets
+        List<BindingTarget> targets,
+        List<string> certificateNames,
+        out List<string> movedAlong
     )
     {
-        List<(Site Site, Binding Binding)> others = manager
+        List<BindingTarget> others = manager
             .Sites.SelectMany(site =>
-                site.Bindings.Where(IsHttpsBinding).Select(binding => (site, binding))
+                site.Bindings.Where(IsHttpsBinding)
+                    .Select(binding => new BindingTarget(site, binding))
             )
-            .Where(pair => !targets.Any(target => IsSameBinding(target, pair.site, pair.binding)))
+            .Where(pair => !targets.Any(target => IsSameBinding(target, pair.Site, pair.Binding)))
             .ToList();
-        List<HttpsBindingEndpoint> otherEndpoints = others
-            .Select(pair => ToEndpoint(pair.Binding))
-            .ToList();
+        List<BindingTarget> requested = [.. targets];
+        SharedEndpointPlan plan = PlanSharedEndpoints(
+            requested.Select(target => ToBindingInfo(target.Binding)).ToList(),
+            others.Select(other => ToBindingInfo(other.Binding)).ToList(),
+            certificateNames
+        );
 
         List<string> skipped = [];
-        foreach (BindingTarget target in targets.ToList())
+        foreach (int index in plan.LeftOutTargets.Order())
         {
-            List<int> sharing = FindBindingsSharingEndpoint(
-                ToEndpoint(target.Binding),
-                otherEndpoints
-            );
-            if (sharing.Count == 0)
-            {
-                continue;
-            }
+            BindingTarget target = requested[index];
             targets.Remove(target);
             skipped.Add(
                 $"{Describe(target.Site, target.Binding)}, which does not use SNI and shares its "
                     + "IP address and port with "
                     + string.Join(
                         ", ",
-                        sharing.Select(i => Describe(others[i].Site, others[i].Binding))
+                        plan.SharingByTarget[index]
+                            .Select(i => Describe(others[i].Site, others[i].Binding))
                     )
             );
         }
+        movedAlong = [];
+        foreach (int index in plan.MovedOthers.Order())
+        {
+            targets.Add(others[index]);
+            movedAlong.Add(Describe(others[index].Site, others[index].Binding));
+        }
         return skipped;
     }
+
+    /// <summary>
+    /// Decides, for the bindings <paramref name="targets"/> asks to change, what happens on each
+    /// endpoint they share with <paramref name="others"/>. The bindings on a shared endpoint
+    /// move together only when the change is invisible to everyone but the certificate: all of
+    /// them name the same certificate now, and each other binding names a host the new
+    /// certificate covers. A binding of another site with no host name could be serving
+    /// anything, so it never qualifies.
+    /// </summary>
+    internal static SharedEndpointPlan PlanSharedEndpoints(
+        IReadOnlyList<HttpsBindingInfo> targets,
+        IReadOnlyList<HttpsBindingInfo> others,
+        List<string> certificateNames
+    )
+    {
+        Dictionary<int, List<int>> sharingByTarget = [];
+        for (int i = 0; i < targets.Count; i++)
+        {
+            List<int> sharing = FindBindingsSharingEndpoint(targets[i], others);
+            if (sharing.Count > 0)
+            {
+                sharingByTarget[i] = sharing;
+            }
+        }
+
+        HashSet<int> leftOut = [];
+        HashSet<int> moved = [];
+        foreach (
+            IGrouping<IPEndPoint, int> endpoint in sharingByTarget.Keys.GroupBy(i =>
+                targets[i].EndPoint!
+            )
+        )
+        {
+            List<int> endpointTargets = [.. endpoint];
+            HashSet<int> endpointOthers = [.. endpointTargets.SelectMany(i => sharingByTarget[i])];
+            string thumbprint = targets[endpointTargets[0]].Thumbprint;
+            bool movesTogether =
+                thumbprint.Length > 0
+                && endpointTargets.All(i => SameThumbprint(targets[i].Thumbprint, thumbprint))
+                && endpointOthers.All(i =>
+                    SameThumbprint(others[i].Thumbprint, thumbprint)
+                    && others[i].Host.Length > 0
+                    && CoversHost(certificateNames, others[i].Host)
+                );
+            if (movesTogether)
+            {
+                moved.UnionWith(endpointOthers);
+            }
+            else
+            {
+                leftOut.UnionWith(endpointTargets);
+            }
+        }
+        return new(leftOut, moved, sharingByTarget);
+    }
+
+    private static bool SameThumbprint(string left, string right) =>
+        string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsSameBinding(BindingTarget target, Site site, Binding binding) =>
         target.Site.Id == site.Id
@@ -351,7 +427,7 @@ public class WindowsSystemInfoService : ISystemInfoService
             StringComparison.OrdinalIgnoreCase
         );
 
-    private static HttpsBindingEndpoint ToEndpoint(Binding binding)
+    private static HttpsBindingInfo ToBindingInfo(Binding binding)
     {
         IPEndPoint? endPoint;
         try
@@ -365,7 +441,9 @@ public class WindowsSystemInfoService : ISystemInfoService
         return new(
             endPoint,
             binding.SslFlags.HasFlag(SslFlags.Sni),
-            UsesCentralCertificateStore(binding)
+            UsesCentralCertificateStore(binding),
+            binding.Host ?? string.Empty,
+            GetBindingThumbprint(binding)
         );
     }
 
@@ -377,8 +455,8 @@ public class WindowsSystemInfoService : ISystemInfoService
     /// with SNI has a certificate of its own, so nothing shares it.
     /// </summary>
     internal static List<int> FindBindingsSharingEndpoint(
-        HttpsBindingEndpoint target,
-        IReadOnlyList<HttpsBindingEndpoint> others
+        HttpsBindingInfo target,
+        IReadOnlyList<HttpsBindingInfo> others
     )
     {
         List<int> sharing = [];
@@ -388,7 +466,7 @@ public class WindowsSystemInfoService : ISystemInfoService
         }
         for (int i = 0; i < others.Count; i++)
         {
-            HttpsBindingEndpoint other = others[i];
+            HttpsBindingInfo other = others[i];
             if (
                 !other.UsesSni
                 && !other.UsesCentralCertificateStore
@@ -603,7 +681,8 @@ public class WindowsSystemInfoService : ISystemInfoService
         {
             return $"No https binding of IIS site '{siteName}' was changed, because changing "
                 + $"{string.Join("; ", sharedEndpointBindings)} would also change the certificate "
-                + "those other bindings serve. Turn on SNI (Require Server Name Indication) for the "
+                + "those other bindings serve, and they do not all serve the same certificate for "
+                + "names this one covers. Turn on SNI (Require Server Name Indication) for the "
                 + "binding or give it its own IP address or port, then run this again"
                 + DescribeSkipped(centralCertStoreBindings, foreignNameBindings, []);
         }
@@ -633,7 +712,8 @@ public class WindowsSystemInfoService : ISystemInfoService
         {
             skipped.Add(
                 $"{string.Join("; ", sharedEndpointBindings)}, because without SNI changing it would "
-                    + "change the certificate those bindings serve too"
+                    + "change the certificate those bindings serve too, and they do not all serve the "
+                    + "same certificate for names this one covers"
             );
         }
         if (foreignNameBindings.Count > 0)
@@ -674,10 +754,18 @@ public class WindowsSystemInfoService : ISystemInfoService
 
     private readonly record struct BindingTarget(Site Site, Binding Binding);
 
-    internal readonly record struct HttpsBindingEndpoint(
+    internal readonly record struct HttpsBindingInfo(
         IPEndPoint? EndPoint,
         bool UsesSni,
-        bool UsesCentralCertificateStore
+        bool UsesCentralCertificateStore,
+        string Host = "",
+        string Thumbprint = ""
+    );
+
+    internal readonly record struct SharedEndpointPlan(
+        HashSet<int> LeftOutTargets,
+        HashSet<int> MovedOthers,
+        Dictionary<int, List<int>> SharingByTarget
     );
 
     private readonly record struct StoreLookup(X509Certificate2? Certificate, string? Error)

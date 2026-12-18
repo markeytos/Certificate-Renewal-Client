@@ -11,7 +11,13 @@ public class LinuxStoreService : IStoreService
 
     public LinuxStoreService()
     {
-        string homeDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        // DoNotVerify: without it the folder comes back empty when ~/.local/share does not exist
+        // yet (common for root on a minimal server), which made the store a path relative to
+        // whatever directory the command happened to run in.
+        string homeDir = Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData,
+            Environment.SpecialFolderOption.DoNotVerify
+        );
         _userStorePath = Path.Combine(homeDir, "keytos", "certs");
     }
 
@@ -28,7 +34,7 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        string storePath = ValidateAndGetStorePath(localStore);
+        string? storePath = GetExistingStorePath(localStore);
 
         return FindCertificates(
             storePath,
@@ -43,7 +49,7 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        string storePath = ValidateAndGetStorePath(localStore);
+        string? storePath = GetExistingStorePath(localStore);
 
         return FindCertificates(
             storePath,
@@ -66,7 +72,7 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        string storePath = ValidateAndGetStorePath(localStore);
+        string? storePath = GetExistingStorePath(localStore);
 
         return FindCertificates(
             storePath,
@@ -80,7 +86,7 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        string storePath = ValidateAndGetStorePath(localStore);
+        string? storePath = GetExistingStorePath(localStore);
         return FindCertificates(storePath, password, _ => true);
     }
 
@@ -90,12 +96,16 @@ public class LinuxStoreService : IStoreService
     /// for a password, such as renewAll, can only see the store through those saved passwords.
     /// </summary>
     private static X509Certificate2Collection FindCertificates(
-        string storePath,
+        string? storePath,
         string? password,
         Func<X509Certificate2, bool> matchFunc
     )
     {
         X509Certificate2Collection matchingCerts = [];
+        if (storePath == null)
+        {
+            return matchingCerts;
+        }
         foreach (string certFile in Directory.GetFiles(storePath, $"*.{CertEnding}"))
         {
             X509Certificate2? cert = LoadStoredCertificate(certFile, password);
@@ -205,26 +215,15 @@ public class LinuxStoreService : IStoreService
         return localStore ? _machineStorePath : _userStorePath;
     }
 
-    private string ValidateAndGetStorePath(bool localStore)
+    /// <summary>
+    /// The store folder, or null when nothing has been installed there yet: a store that does
+    /// not exist holds no certificates, and a scheduled renewAll on a fresh machine has nothing
+    /// to renew rather than an error to report.
+    /// </summary>
+    private string? GetExistingStorePath(bool localStore)
     {
         string storePath = GetStorePath(localStore);
-
-        if (!Directory.Exists(storePath))
-        {
-            throw new FileNotFoundException(
-                $"Could not find {StoreString(localStore)} for searching - store directory does not exist"
-            );
-        }
-        return storePath;
-    }
-
-    private static string StoreString(bool localStore)
-    {
-        if (localStore)
-        {
-            return "local store";
-        }
-        return "user store";
+        return Directory.Exists(storePath) ? storePath : null;
     }
 
     private static void CreateDirectoryIfNotExists(string path)

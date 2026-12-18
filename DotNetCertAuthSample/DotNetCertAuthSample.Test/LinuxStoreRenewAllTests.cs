@@ -72,6 +72,25 @@ public sealed class LinuxStoreRenewAllTests : IDisposable
         Assert.True(match.HasPrivateKey);
     }
 
+    /// <summary>
+    /// A machine nothing was installed on yet has no store folder. renewAll on it has nothing to
+    /// renew, which is not an error.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_Store_That_Does_Not_Exist_Yet_Is_Empty(bool localStore)
+    {
+        LinuxStoreService store = CreateStore();
+
+        Assert.Empty(
+            new UnifiedCertStoreService(store).GetCertificatesIssuedByCaSki("0A1B2C", localStore)
+        );
+        Assert.Empty(store.GetAllCertificatesInStore(localStore));
+        Assert.Empty(store.FindCertificatesBySubject("CN=anything", localStore));
+        Assert.False(Directory.Exists(_root));
+    }
+
     [Fact]
     public void RenewAll_Leaves_Out_And_Removes_Certificates_Expired_Long_Ago()
     {

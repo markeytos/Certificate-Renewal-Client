@@ -2,7 +2,7 @@
 using System.Net;
 using DotNetCertAuthSample.Services;
 using Xunit;
-using Endpoint = DotNetCertAuthSample.Services.WindowsSystemInfoService.HttpsBindingEndpoint;
+using Endpoint = DotNetCertAuthSample.Services.WindowsSystemInfoService.HttpsBindingInfo;
 
 namespace DotNetCertAuthSample.Test;
 
@@ -84,6 +84,124 @@ public class IISSharedEndpointTests
                 [new Endpoint(AnyAddress443, false, true)]
             )
         );
+    }
+
+    private const string OldCert = "AA11";
+    private const string OtherCert = "BB22";
+    private static readonly List<string> WildcardNames = ["*.contoso.com"];
+
+    private static Endpoint Bound(string host, string thumbprint, bool sni = false) =>
+        new(AnyAddress443, sni, false, host, thumbprint);
+
+    /// <summary>
+    /// Several sites behind one wildcard certificate on *:443 without SNI: renewing it for one
+    /// site moves them all, as renewAll would, instead of refusing every run.
+    /// </summary>
+    [Fact]
+    public void Bindings_That_Already_Share_The_Certificate_Move_Together()
+    {
+        WindowsSystemInfoService.SharedEndpointPlan plan =
+            WindowsSystemInfoService.PlanSharedEndpoints(
+                [Bound("a.contoso.com", OldCert)],
+                [Bound("b.contoso.com", OldCert), Bound("c.contoso.com", OldCert, sni: true)],
+                WildcardNames
+            );
+
+        Assert.Empty(plan.LeftOutTargets);
+        Assert.Equal([0], plan.MovedOthers);
+    }
+
+    [Fact]
+    public void A_Binding_On_Another_Certificate_Keeps_The_Target_Out()
+    {
+        WindowsSystemInfoService.SharedEndpointPlan plan =
+            WindowsSystemInfoService.PlanSharedEndpoints(
+                [Bound("a.contoso.com", OldCert)],
+                [Bound("b.contoso.com", OtherCert)],
+                WildcardNames
+            );
+
+        Assert.Equal([0], plan.LeftOutTargets);
+        Assert.Empty(plan.MovedOthers);
+        Assert.Equal([0], plan.SharingByTarget[0]);
+    }
+
+    [Fact]
+    public void A_Host_The_New_Certificate_Does_Not_Cover_Keeps_The_Target_Out()
+    {
+        WindowsSystemInfoService.SharedEndpointPlan plan =
+            WindowsSystemInfoService.PlanSharedEndpoints(
+                [Bound("a.contoso.com", OldCert)],
+                [Bound("shop.fabrikam.com", OldCert)],
+                WildcardNames
+            );
+
+        Assert.Equal([0], plan.LeftOutTargets);
+        Assert.Empty(plan.MovedOthers);
+    }
+
+    /// <summary>A binding with no host name could be serving anything, so it never moves along.</summary>
+    [Fact]
+    public void A_Hostless_Binding_Elsewhere_Keeps_The_Target_Out()
+    {
+        WindowsSystemInfoService.SharedEndpointPlan plan =
+            WindowsSystemInfoService.PlanSharedEndpoints(
+                [Bound("a.contoso.com", OldCert)],
+                [Bound("", OldCert)],
+                WildcardNames
+            );
+
+        Assert.Equal([0], plan.LeftOutTargets);
+    }
+
+    [Fact]
+    public void A_Target_With_No_Certificate_Yet_Does_Not_Pull_Others_Along()
+    {
+        WindowsSystemInfoService.SharedEndpointPlan plan =
+            WindowsSystemInfoService.PlanSharedEndpoints(
+                [Bound("a.contoso.com", "")],
+                [Bound("b.contoso.com", "")],
+                WildcardNames
+            );
+
+        Assert.Equal([0], plan.LeftOutTargets);
+        Assert.Empty(plan.MovedOthers);
+    }
+
+    /// <summary>
+    /// Two targets on one endpoint get one decision: moving the endpoint for one of them changes
+    /// what the other serves too.
+    /// </summary>
+    [Fact]
+    public void Targets_On_One_Endpoint_Are_Decided_Together()
+    {
+        WindowsSystemInfoService.SharedEndpointPlan plan =
+            WindowsSystemInfoService.PlanSharedEndpoints(
+                [Bound("a.contoso.com", OldCert), Bound("", OtherCert)],
+                [Bound("b.contoso.com", OldCert)],
+                WildcardNames
+            );
+
+        Assert.Equal([0, 1], plan.LeftOutTargets.Order());
+        Assert.Empty(plan.MovedOthers);
+    }
+
+    [Fact]
+    public void Targets_With_Sni_Or_Alone_On_Their_Endpoint_Are_Untouched()
+    {
+        WindowsSystemInfoService.SharedEndpointPlan plan =
+            WindowsSystemInfoService.PlanSharedEndpoints(
+                [
+                    Bound("a.contoso.com", OldCert, sni: true),
+                    new(SpecificAddress443, false, false, "a.contoso.com", OldCert),
+                ],
+                [Bound("b.contoso.com", OtherCert)],
+                WildcardNames
+            );
+
+        Assert.Empty(plan.LeftOutTargets);
+        Assert.Empty(plan.MovedOthers);
+        Assert.Empty(plan.SharingByTarget);
     }
 
     [Fact]

@@ -25,6 +25,21 @@ public class RenewalKeyProviderTests
     [InlineData(KeyProviders.SoftwareKeyStorage, true, KeyProviders.SoftwareKeyStorage)]
     // A TPM key cannot be exported, so a renewal that has to write a PFX moves to software CNG.
     [InlineData(KeyProviders.PlatformCrypto, true, KeyProviders.SoftwareKeyStorage)]
+    [InlineData("microsoft platform crypto provider", false, KeyProviders.PlatformCrypto)]
+    // Other CSPs are the same family as the default, and the SChannel CSP only works with the
+    // key spec CertEnroll is given, so they all get the default as before.
+    [InlineData("Microsoft RSA SChannel Cryptographic Provider", false, KeyProviders.LegacyCsp)]
+    [InlineData(
+        "Microsoft Enhanced RSA and AES Cryptographic Provider",
+        false,
+        KeyProviders.LegacyCsp
+    )]
+    [InlineData("Microsoft Strong Cryptographic Provider", false, KeyProviders.LegacyCsp)]
+    // Hardware that may want a PIN or refuse the key is only used when asked for by name.
+    [InlineData("Microsoft Smart Card Key Storage Provider", false, KeyProviders.LegacyCsp)]
+    [InlineData("Microsoft Base Smart Card Crypto Provider", false, KeyProviders.LegacyCsp)]
+    [InlineData("Contoso HSM Key Storage Provider", false, KeyProviders.LegacyCsp)]
+    [InlineData("Contoso HSM Key Storage Provider", true, KeyProviders.LegacyCsp)]
     public void ForRenewal_Keeps_The_Current_Provider(
         string? current,
         bool exportable,
@@ -144,6 +159,99 @@ public class RenewalKeyProviderTests
         await manager.CallCertActionAsync();
 
         Assert.Equal(ExpectedProviderOf(cert), Assert.Single(store.RequestedKeyProviders));
+    }
+
+#if WINDOWS
+    /// <summary>
+    /// A TPM key the renewal chose by itself falls back to the software KSP when the TPM cannot
+    /// create the new key, as a device enrollment does. Needs a usable TPM, so it is skipped on
+    /// machines without one.
+    /// </summary>
+    [Fact]
+    public async Task Renewing_A_Tpm_Key_Falls_Back_To_Software_When_The_Tpm_Refuses()
+    {
+        string keyName = "ezca-tpm-renewal-test-" + Guid.NewGuid().ToString("N");
+        CngKey tpmKey;
+        try
+        {
+            tpmKey = CngKey.Create(
+                CngAlgorithm.Rsa,
+                keyName,
+                new CngKeyCreationParameters
+                {
+                    Provider = new CngProvider(KeyProviders.PlatformCrypto),
+                    Parameters =
+                    {
+                        new CngProperty(
+                            "Length",
+                            BitConverter.GetBytes(2048),
+                            CngPropertyOptions.None
+                        ),
+                    },
+                }
+            );
+        }
+        catch (CryptographicException ex)
+        {
+            Assert.Skip($"No usable TPM: {ex.Message}");
+            return;
+        }
+
+        try
+        {
+            using RSACng key = new(tpmKey);
+            using X509Certificate2 ca = TestCertificates.CreateCa("ZZ Provider CA");
+            CertificateRequest request = new(
+                "CN=tpm.renewal.test",
+                key,
+                HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1
+            );
+            using X509Certificate2 issued = request.Create(
+                ca,
+                DateTimeOffset.UtcNow.AddDays(-90),
+                DateTimeOffset.UtcNow.AddDays(3),
+                [5, 6, 7, 8]
+            );
+            using X509Certificate2 cert = issued.CopyWithPrivateKey(key);
+            Assert.Equal(KeyProviders.PlatformCrypto, KeyProviders.GetKeyProviderName(cert));
+            // Every attempt fails in this store, which is what a TPM refusing the key looks like
+            // to the renewal.
+            RecordingCertStoreServiceBase store = new([cert]);
+            CertificateManager manager = new(store, new NoSystemInfo(), new EmptySettings());
+            manager.InitializeManager(new RenewArgModel { Domain = "tpm.renewal.test" });
+
+            await manager.CallCertActionAsync();
+
+            Assert.Equal(
+                [KeyProviders.PlatformCrypto, KeyProviders.SoftwareKeyStorage],
+                store.RequestedKeyProviders
+            );
+        }
+        finally
+        {
+            tpmKey.Delete();
+        }
+    }
+#endif
+
+    [Fact]
+    public async Task A_Named_Provider_Gets_No_Fallback()
+    {
+        using X509Certificate2 cert = CreateDueCertificateWithCngKey();
+        RecordingCertStoreServiceBase store = new([cert]);
+        CertificateManager manager = new(store, new NoSystemInfo(), new EmptySettings());
+        manager.InitializeManager(
+            new RenewArgModel
+            {
+                Domain = "provider.renewal.test",
+                KeyProvider = KeyProviders.PlatformCrypto,
+            }
+        );
+
+        await manager.CallCertActionAsync();
+
+        Assert.Equal([KeyProviders.PlatformCrypto], store.RequestedKeyProviders);
     }
 
     [Fact]
