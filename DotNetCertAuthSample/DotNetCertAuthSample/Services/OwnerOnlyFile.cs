@@ -134,10 +134,11 @@ public static class OwnerOnlyFile
     /// not be in the list, so it could create the file once and never rewrite it. Files there
     /// take the share's permissions, as they always did.
     ///
-    /// Windows is asked where the nearest existing folder on the path really is, which follows
-    /// every symbolic link, junction and mapped drive along the way and accepts any path prefix:
-    /// anything on a share comes back as \\?\UNC\server\share. Only when no part of the path
-    /// exists is the text of the path itself judged.
+    /// A path written as a share, or on a mapped network drive, is decided without touching the
+    /// network, so an unreachable server costs no timeouts. Otherwise Windows is asked where the
+    /// nearest existing folder on the path really is, which follows every symbolic link and
+    /// junction along the way and accepts any path prefix: anything on a share comes back as
+    /// \\?\UNC\server\share.
     /// </summary>
     internal static bool IsWindowsNetworkPath(string path)
     {
@@ -158,7 +159,7 @@ public static class OwnerOnlyFile
 
         // A path written as a share cannot lead anywhere else; deciding it from the text keeps
         // an unreachable server from costing a network timeout at every level below.
-        if (IsUncPath(fullPath))
+        if (IsUncPath(fullPath) || IsOnNetworkDrive(fullPath))
         {
             return true;
         }
@@ -182,13 +183,33 @@ public static class OwnerOnlyFile
             }
         }
 
+        return false;
+    }
+
+    /// <summary>
+    /// Whether the path starts with the letter of a mapped network drive, written plainly
+    /// (Z:\...) or with a device prefix (\\?\Z:\...).
+    /// </summary>
+    private static bool IsOnNetworkDrive(string fullPath)
+    {
+        string withoutPrefix =
+            fullPath.StartsWith(@"\\?\", StringComparison.Ordinal)
+            || fullPath.StartsWith(@"\\.\", StringComparison.Ordinal)
+                ? fullPath[4..]
+                : fullPath;
+        if (
+            withoutPrefix.Length < 2
+            || withoutPrefix[1] != ':'
+            || !char.IsAsciiLetter(withoutPrefix[0])
+        )
+        {
+            return false;
+        }
         try
         {
-            string? root = Path.GetPathRoot(fullPath);
-            return !string.IsNullOrEmpty(root)
-                && new DriveInfo(root).DriveType == DriveType.Network;
+            return new DriveInfo(withoutPrefix[..1]).DriveType == DriveType.Network;
         }
-        catch (Exception ex) when (ex is ArgumentException or IOException)
+        catch (ArgumentException)
         {
             return false;
         }

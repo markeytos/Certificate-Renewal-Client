@@ -208,6 +208,18 @@ public sealed class OwnerOnlyFileTests : IDisposable
                 Path.Combine($@"\\?\UNC\localhost\{drive}$", relative, "app.pfx")
             )
         );
+        // Nothing in this form's text says share, and it names no drive: only asking Windows
+        // where the folder really is shows that it leads to one.
+        Assert.True(
+            OwnerOnlyFile.IsWindowsNetworkPath(
+                Path.Combine(
+                    $@"\\?\GLOBALROOT\Device\Mup\localhost\{drive}$",
+                    relative,
+                    "new",
+                    "app.pfx"
+                )
+            )
+        );
     }
 
     private static CertificateManager CreateManager()
