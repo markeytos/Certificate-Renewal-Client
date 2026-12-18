@@ -51,9 +51,8 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
         }
         certRequest.PrivateKey.Length = keylength;
         certRequest.PrivateKey.KeyUsage = X509PrivateKeyUsageFlags.XCN_NCRYPT_ALLOW_ALL_USAGES;
-        certRequest.PrivateKey.KeySpec = X509KeySpec.XCN_AT_NONE;
         certRequest.PrivateKey.MachineContext = localStore;
-        certRequest.PrivateKey.ProviderName = KeyProvider;
+        ApplyKeyProvider(certRequest.PrivateKey, KeyProvider);
         certRequest.PrivateKey.Create();
         // Tracked from here rather than after Encode(): the key container exists now, so a failure
         // anywhere in the rest of this method would otherwise orphan it beyond reach of
@@ -108,6 +107,88 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
 
         certRequest.Encode();
         return certRequest.RawData[EncodingType.XCN_CRYPT_STRING_BASE64REQUESTHEADER];
+    }
+
+    /// <summary>
+    /// The key spec of the key the pending request was built with, so tests can check what
+    /// CertEnroll actually created: 0 for none (CNG), 1 for AT_KEYEXCHANGE, 2 for AT_SIGNATURE.
+    /// The raw value, since the CertEnroll interop types are embedded here and other assemblies
+    /// cannot name them.
+    /// </summary>
+    internal int? PendingKeySpec => (int?)_certRequest?.PrivateKey.KeySpec;
+
+    /// <summary>The provider holding the pending request's key, for tests.</summary>
+    internal string? PendingProviderName => _certRequest?.PrivateKey.ProviderName;
+
+    /// <summary>
+    /// Points the key at <paramref name="keyProvider"/> with the provider type and key spec that
+    /// provider needs. A legacy CryptoAPI CSP gets an AT_KEYEXCHANGE key: left alone CertEnroll
+    /// creates an AT_SIGNATURE key, which Schannel refuses as a server credential, so LDAPS, RDP
+    /// and IIS cannot use the certificate. A CNG key storage provider has no key spec and takes
+    /// XCN_AT_NONE. The provider type has to be set before the name, or CertEnroll rejects a
+    /// provider whose type differs from its default, such as the RSA SChannel CSP.
+    ///
+    /// No provider name means the software KSP, which is where CertEnroll creates the key when
+    /// it is given no name. renewAll names none, so its renewed keys stay CNG keys, as they
+    /// always were.
+    /// </summary>
+    internal static void ApplyKeyProvider(IX509PrivateKey privateKey, string? keyProvider)
+    {
+        string providerName = string.IsNullOrWhiteSpace(keyProvider)
+            ? KeyProviders.SoftwareKeyStorage
+            : keyProvider.Trim();
+        // Only the named provider is looked up. Enumerating every installed one, as
+        // CCspInformations.AddAvailableCsps does, takes seconds because the smart card CSP probes
+        // for readers, and would tie every request to every third party provider loading cleanly.
+        CCspInformation provider = new();
+        try
+        {
+            provider.InitializeFromName(providerName);
+        }
+        catch (System.Runtime.InteropServices.COMException ex)
+        {
+            // NTE_BAD_PROVIDER is what an unknown name returns. Anything else is a provider that
+            // is installed but could not be opened, such as a TPM that is not ready, so the real
+            // error has to reach the log rather than a misleading "not installed".
+            const int NteBadProvider = unchecked((int)0x80090013);
+            string reason =
+                ex.HResult == NteBadProvider
+                    ? "is not installed on this machine"
+                    : $"could not be opened: {ex.Message}";
+            throw new ArgumentException($"The key provider '{providerName}' {reason}", ex);
+        }
+
+        privateKey.ProviderType = provider.Type;
+        privateKey.KeySpec = KeySpecFor(provider, providerName);
+        privateKey.ProviderName = provider.Name;
+    }
+
+    /// <summary>
+    /// The key spec for a key from <paramref name="provider"/>. The client only builds RSA keys,
+    /// and only an RSA CSP's AT_KEYEXCHANGE key can both sign the request and serve Schannel. In a
+    /// DSS or Diffie-Hellman CSP the AT_KEYEXCHANGE key is a DH key that cannot sign anything, so
+    /// those are refused here, before a key container exists, rather than failing later when the
+    /// key is created or the request is signed.
+    /// </summary>
+    private static X509KeySpec KeySpecFor(CCspInformation provider, string providerName)
+    {
+        if (!provider.LegacyCsp)
+        {
+            // CNG key storage providers have no key spec.
+            return X509KeySpec.XCN_AT_NONE;
+        }
+
+        return provider.Type switch
+        {
+            X509ProviderType.XCN_PROV_RSA_FULL
+            or X509ProviderType.XCN_PROV_RSA_AES
+            or X509ProviderType.XCN_PROV_RSA_SCHANNEL => X509KeySpec.XCN_AT_KEYEXCHANGE,
+            _ => throw new ArgumentException(
+                $"The key provider '{providerName}' cannot create an RSA key exchange key "
+                    + $"(provider type {(int)provider.Type}). Use an RSA provider such as "
+                    + $"'{KeyProviders.LegacyCsp}' or '{KeyProviders.SoftwareKeyStorage}'."
+            ),
+        };
     }
 
     public List<X509Certificate2> GetCertificatesIssuedByCaSki(string caSki, bool localStore)
@@ -247,7 +328,9 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
         CAlternativeNames objAlternativeNames = new();
         CX509ExtensionAlternativeNames objExtensionAlternativeNames = new();
 
-        foreach (SubjectAlternativeNameEntry entry in SubjectAlternativeNameParser.ParseEntries(sans))
+        foreach (
+            SubjectAlternativeNameEntry entry in SubjectAlternativeNameParser.ParseEntries(sans)
+        )
         {
             objAlternativeNames.Add(CreateSan(entry));
         }
