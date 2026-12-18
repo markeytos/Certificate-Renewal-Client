@@ -324,7 +324,7 @@ endpoint without ever seeing a credential.
 
 The command and its code are provided for reference only. **Do not take a production
 dependency on this code path.** To talk through your use case for agentic identities,
-[reach out to the Keytos team](https://calendly.com/keytos/identityexpert). Setup and usage are in
+[reach out to the Keytos team](https://calendly.com/d/cty8-jw3-vvk/talk-to-a-keytos-expert). Setup and usage are in
 [the agent-spawn guide](DotNetCertAuthSample/DotNetCertAuthSample/Agent/README.md).
 
 ## Development 
