@@ -155,10 +155,36 @@ public class WindowsCertService(IStoreService storeService) : ICertStoreService
         }
 
         privateKey.ProviderType = provider.Type;
-        privateKey.KeySpec = provider.LegacyCsp
-            ? X509KeySpec.XCN_AT_KEYEXCHANGE
-            : X509KeySpec.XCN_AT_NONE;
+        privateKey.KeySpec = KeySpecFor(provider, providerName);
         privateKey.ProviderName = provider.Name;
+    }
+
+    /// <summary>
+    /// The key spec for a key from <paramref name="provider"/>. The client only builds RSA keys,
+    /// and only an RSA CSP's AT_KEYEXCHANGE key can both sign the request and serve Schannel. In a
+    /// DSS or Diffie-Hellman CSP the AT_KEYEXCHANGE key is a DH key that cannot sign anything, so
+    /// those are refused here, before a key container exists, rather than failing later when the
+    /// key is created or the request is signed.
+    /// </summary>
+    private static X509KeySpec KeySpecFor(CCspInformation provider, string providerName)
+    {
+        if (!provider.LegacyCsp)
+        {
+            // CNG key storage providers have no key spec.
+            return X509KeySpec.XCN_AT_NONE;
+        }
+
+        return provider.Type switch
+        {
+            X509ProviderType.XCN_PROV_RSA_FULL
+            or X509ProviderType.XCN_PROV_RSA_AES
+            or X509ProviderType.XCN_PROV_RSA_SCHANNEL => X509KeySpec.XCN_AT_KEYEXCHANGE,
+            _ => throw new ArgumentException(
+                $"The key provider '{providerName}' cannot create an RSA key exchange key "
+                    + $"(provider type {(int)provider.Type}). Use an RSA provider such as "
+                    + $"'{KeyProviders.LegacyCsp}' or '{KeyProviders.SoftwareKeyStorage}'."
+            ),
+        };
     }
 
     public List<X509Certificate2> GetCertificatesIssuedByCaSki(string caSki, bool localStore)

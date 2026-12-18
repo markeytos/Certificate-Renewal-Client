@@ -64,6 +64,17 @@ public class WindowsKeySpecTests
         Assert.Equal(AtKeyExchange, CreateKey(""));
     }
 
+    [Theory]
+    [InlineData("Microsoft Enhanced DSS and Diffie-Hellman Cryptographic Provider")]
+    [InlineData("Microsoft Base DSS Cryptographic Provider")]
+    [InlineData("Microsoft DH SChannel Cryptographic Provider")]
+    public void A_Legacy_Csp_That_Cannot_Make_An_Rsa_Key_Is_Refused(string keyProvider)
+    {
+        ArgumentException ex = Assert.Throws<ArgumentException>(() => CreateKey(keyProvider));
+        Assert.Contains(keyProvider, ex.Message);
+        Assert.Contains("cannot create an RSA key exchange key", ex.Message);
+    }
+
     [Fact]
     public void An_Unknown_Provider_Is_Named_In_The_Error()
     {
