@@ -244,6 +244,34 @@ public class RenewalKeyProviderTests
     }
 #endif
 
+    /// <summary>
+    /// A key loaded from a PFX lives wherever .NET imported it (the software KSP on Windows),
+    /// which says nothing about where the renewed key belongs, so --SourceFile keeps the default.
+    /// </summary>
+    [Fact]
+    public async Task Renewing_From_A_File_Keeps_The_Default_Provider()
+    {
+        using X509Certificate2 cert = CreateDueCertificateWithCngKey();
+        string pfxPath = Path.Combine(Path.GetTempPath(), $"ezca-source-{Guid.NewGuid():N}.pfx");
+        File.WriteAllBytes(pfxPath, cert.Export(X509ContentType.Pfx, "Source-Password-1"));
+        try
+        {
+            RecordingCertStoreServiceBase store = new();
+            CertificateManager manager = new(store, new NoSystemInfo(), new EmptySettings());
+            manager.InitializeManager(
+                new RenewArgModel { SourceFile = pfxPath, Password = "Source-Password-1" }
+            );
+
+            await manager.CallCertActionAsync();
+
+            Assert.Equal([KeyProviders.LegacyCsp], store.RequestedKeyProviders);
+        }
+        finally
+        {
+            File.Delete(pfxPath);
+        }
+    }
+
     [Fact]
     public async Task A_Named_Provider_Gets_No_Fallback()
     {

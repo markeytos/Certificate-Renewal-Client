@@ -131,8 +131,13 @@ public sealed class OwnerOnlyFileTests : IDisposable
         Assert.NotNull(new FileInfo(link).LinkTarget);
     }
 
+    /// <summary>
+    /// Only the folder that holds the key is closed. A missing parent such as D:\apps or
+    /// /opt/app may later hold things other accounts must reach, and the key is protected
+    /// without it.
+    /// </summary>
     [Fact]
-    public void New_Folders_And_Their_Missing_Parents_Are_Owner_Only()
+    public void A_New_Folder_Is_Owner_Only_But_Its_Missing_Parents_Are_Not()
     {
         string parent = Path.Combine(_root, "a");
         string path = Path.Combine(parent, "b");
@@ -140,7 +145,7 @@ public sealed class OwnerOnlyFileTests : IDisposable
         OwnerOnlyFile.CreateDirectory(path);
 
         OwnerOnlyAssert.Directory(path);
-        OwnerOnlyAssert.Directory(parent);
+        OwnerOnlyAssert.DirectoryNotOwnerOnly(parent);
     }
 
     private static CertificateManager CreateManager()

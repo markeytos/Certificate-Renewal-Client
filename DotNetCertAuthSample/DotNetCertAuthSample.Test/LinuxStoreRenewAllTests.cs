@@ -91,6 +91,60 @@ public sealed class LinuxStoreRenewAllTests : IDisposable
         Assert.False(Directory.Exists(_root));
     }
 
+    /// <summary>
+    /// A store that exists but cannot be read is not an empty store: a renewAll that cannot see
+    /// its certificates has to fail where a scheduler can see it, not report nothing to renew.
+    /// </summary>
+    [Fact]
+    public void A_Store_That_Cannot_Be_Read_Is_An_Error()
+    {
+        if (OperatingSystem.IsWindows() || Environment.UserName == "root")
+        {
+            Assert.Skip("Needs Unix permissions that apply to the running account.");
+        }
+        Directory.CreateDirectory(_userStore);
+        string parent = Path.GetDirectoryName(_userStore)!;
+        UnixFileMode before = File.GetUnixFileMode(parent);
+        File.SetUnixFileMode(parent, UnixFileMode.None);
+        try
+        {
+            Assert.Throws<UnauthorizedAccessException>(() =>
+                CreateStore().GetAllCertificatesInStore(false)
+            );
+        }
+        finally
+        {
+            File.SetUnixFileMode(parent, before);
+        }
+    }
+
+    /// <summary>One file the account cannot open does not hide the rest of the store.</summary>
+    [Fact]
+    public void A_File_That_Cannot_Be_Opened_Is_Skipped()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Creating a symbolic link on Windows needs a privilege tests do not have.");
+        }
+        using X509Certificate2 ca = TestCertificates.CreateCa("ZZ Linux Store CA");
+        using X509Certificate2 issued = TestCertificates.IssueLeaf(
+            ca,
+            "readable.linux.test",
+            DateTimeOffset.UtcNow.AddDays(-1),
+            DateTimeOffset.UtcNow.AddDays(90)
+        );
+        LinuxStoreService store = CreateStore();
+        store.WriteCertificateWithPrivateKeyToStore(issued, false);
+        File.CreateSymbolicLink(
+            Path.Combine(_userStore, "0000000000000000000000000000000000000000.pfx"),
+            Path.Combine(_root, "gone.pfx")
+        );
+
+        X509Certificate2Collection all = store.GetAllCertificatesInStore(false);
+
+        Assert.Equal(issued.Thumbprint, Assert.Single(all).Thumbprint);
+    }
+
     [Fact]
     public void RenewAll_Leaves_Out_And_Removes_Certificates_Expired_Long_Ago()
     {

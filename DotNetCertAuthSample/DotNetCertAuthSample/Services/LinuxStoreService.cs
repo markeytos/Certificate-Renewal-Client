@@ -28,7 +28,7 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        string? storePath = GetExistingStorePath(localStore);
+        string storePath = GetStorePath(localStore);
 
         return FindCertificates(
             storePath,
@@ -43,7 +43,7 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        string? storePath = GetExistingStorePath(localStore);
+        string storePath = GetStorePath(localStore);
 
         return FindCertificates(
             storePath,
@@ -66,7 +66,7 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        string? storePath = GetExistingStorePath(localStore);
+        string storePath = GetStorePath(localStore);
 
         return FindCertificates(
             storePath,
@@ -80,7 +80,7 @@ public class LinuxStoreService : IStoreService
         string? password = null
     )
     {
-        string? storePath = GetExistingStorePath(localStore);
+        string storePath = GetStorePath(localStore);
         return FindCertificates(storePath, password, _ => true);
     }
 
@@ -90,17 +90,25 @@ public class LinuxStoreService : IStoreService
     /// for a password, such as renewAll, can only see the store through those saved passwords.
     /// </summary>
     private static X509Certificate2Collection FindCertificates(
-        string? storePath,
+        string storePath,
         string? password,
         Func<X509Certificate2, bool> matchFunc
     )
     {
         X509Certificate2Collection matchingCerts = [];
-        if (storePath == null)
+        string[] certFiles;
+        try
         {
+            certFiles = Directory.GetFiles(storePath, $"*.{CertEnding}");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Nothing has been installed here yet: a store that does not exist holds no
+            // certificates, and a scheduled renewAll on a fresh machine has nothing to renew.
+            // A store that exists but cannot be read is an error, so that is left to surface.
             return matchingCerts;
         }
-        foreach (string certFile in Directory.GetFiles(storePath, $"*.{CertEnding}"))
+        foreach (string certFile in certFiles)
         {
             X509Certificate2? cert = LoadStoredCertificate(certFile, password);
             if (cert != null && matchFunc(cert))
@@ -140,6 +148,12 @@ public class LinuxStoreService : IStoreService
             catch (CryptographicException)
             {
                 // Wrong password, or not a PFX this store wrote: try the next one.
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // A file this account cannot open (another account's PFX, a dangling link, one
+                // removed since the folder was listed) is not one of its certificates.
+                return null;
             }
         }
         return null;
@@ -207,17 +221,6 @@ public class LinuxStoreService : IStoreService
     private string GetStorePath(bool localStore)
     {
         return localStore ? _machineStorePath : _userStorePath;
-    }
-
-    /// <summary>
-    /// The store folder, or null when nothing has been installed there yet: a store that does
-    /// not exist holds no certificates, and a scheduled renewAll on a fresh machine has nothing
-    /// to renew rather than an error to report.
-    /// </summary>
-    private string? GetExistingStorePath(bool localStore)
-    {
-        string storePath = GetStorePath(localStore);
-        return Directory.Exists(storePath) ? storePath : null;
     }
 
     private static void CreateDirectoryIfNotExists(string path)

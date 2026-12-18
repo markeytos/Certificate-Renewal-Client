@@ -53,6 +53,22 @@ internal static class OwnerOnlyAssert
         );
     }
 
+    public static void DirectoryNotOwnerOnly(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(new DirectoryInfo(path).GetAccessControl().AreAccessRulesProtected);
+            return;
+        }
+        Assert.True(
+            (
+                System.IO.File.GetUnixFileMode(path)
+                & (UnixFileMode.OtherRead | UnixFileMode.OtherExecute)
+            ) != 0,
+            $"{path} is closed to other accounts"
+        );
+    }
+
     [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     private static void AssertWindowsAcl(FileSystemSecurity security)
     {

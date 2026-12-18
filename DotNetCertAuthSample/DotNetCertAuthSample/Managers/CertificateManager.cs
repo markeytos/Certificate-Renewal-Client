@@ -366,7 +366,10 @@ public class CertificateManager(
                 values.LocalCertStore,
                 values.KeyProvider,
                 ShouldMakePrivateKeyExportable(values.Path),
-                values.KeyLength
+                values.KeyLength,
+                // A key loaded from a file lives wherever .NET happened to import it, which says
+                // nothing about where the renewed key belongs.
+                keepCurrentKeyProvider: string.IsNullOrWhiteSpace(values.SourceFile)
             );
             LogInformation($"Renewing certificate");
             EZCAClientClass ezcaClient = new(_httpClient, _logger, values.url);
@@ -416,13 +419,15 @@ public class CertificateManager(
         bool localStore,
         string? requestedKeyProvider,
         bool makePrivateKeyExportable,
-        int? keyLengthOverride = null
+        int? keyLengthOverride = null,
+        bool keepCurrentKeyProvider = true
     )
     {
         string keyProvider = GetRenewalKeyProvider(
             cert,
             requestedKeyProvider,
-            makePrivateKeyExportable
+            makePrivateKeyExportable,
+            keepCurrentKeyProvider
         );
         X509KeyUsageFlags? keyUsages = null;
         foreach (X509Extension ext in cert.Extensions)
@@ -489,12 +494,18 @@ public class CertificateManager(
     private string GetRenewalKeyProvider(
         X509Certificate2 cert,
         string? requestedKeyProvider,
-        bool makePrivateKeyExportable
+        bool makePrivateKeyExportable,
+        bool keepCurrentKeyProvider
     )
     {
         if (!string.IsNullOrWhiteSpace(requestedKeyProvider))
         {
             return requestedKeyProvider;
+        }
+
+        if (!keepCurrentKeyProvider)
+        {
+            return KeyProviders.ForRenewal(null, makePrivateKeyExportable);
         }
 
         string? currentKeyProvider = KeyProviders.GetKeyProviderName(cert);

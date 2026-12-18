@@ -82,9 +82,11 @@ public static class OwnerOnlyFile
     }
 
     /// <summary>
-    /// Creates the folder, and any missing parent, readable by its owner only. A folder that
-    /// already exists is left as it is: it may be shared on purpose, and the files written into
-    /// it protect themselves.
+    /// Creates the folder readable by its owner only, the way "mkdir -p" followed by "chmod 700"
+    /// would. Missing parents get ordinary permissions: the key is already protected by this
+    /// folder and by its own file, and a parent such as D:\apps or /opt/app may later hold
+    /// things other accounts have to reach. A folder that already exists is left as it is: it
+    /// may be shared on purpose, and the files written into it protect themselves.
     /// </summary>
     public static void CreateDirectory(string path)
     {
@@ -93,30 +95,25 @@ public static class OwnerOnlyFile
             return;
         }
 
+        string fullPath = Path.GetFullPath(path);
+        string? parent = Path.GetDirectoryName(
+            fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+        );
+        if (!string.IsNullOrEmpty(parent))
+        {
+            Directory.CreateDirectory(parent);
+        }
+
         if (OperatingSystem.IsWindows())
         {
-            new DirectoryInfo(path).Create(CreateWindowsDirectorySecurity());
+            new DirectoryInfo(fullPath).Create(CreateWindowsDirectorySecurity());
         }
         else
         {
-            // Directory.CreateDirectory applies the mode to the last folder only, so each
-            // missing level is created on its own, outermost first.
-            Stack<string> missing = new();
-            for (
-                string? level = Path.GetFullPath(path);
-                !string.IsNullOrEmpty(level) && !Directory.Exists(level);
-                level = Path.GetDirectoryName(level)
-            )
-            {
-                missing.Push(level);
-            }
-            foreach (string level in missing)
-            {
-                Directory.CreateDirectory(
-                    level,
-                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-                );
-            }
+            Directory.CreateDirectory(
+                fullPath,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+            );
         }
     }
 
