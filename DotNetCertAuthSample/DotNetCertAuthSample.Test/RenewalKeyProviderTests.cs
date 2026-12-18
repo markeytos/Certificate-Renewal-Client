@@ -227,6 +227,15 @@ public class RenewalKeyProviderTests
                 [KeyProviders.PlatformCrypto, KeyProviders.SoftwareKeyStorage],
                 store.RequestedKeyProviders
             );
+            // The failed attempt's key is released before the retry replaces it.
+            Assert.Equal(
+                [
+                    $"request:{KeyProviders.PlatformCrypto}",
+                    "discard",
+                    $"request:{KeyProviders.SoftwareKeyStorage}",
+                ],
+                store.Events.Take(3)
+            );
         }
         finally
         {

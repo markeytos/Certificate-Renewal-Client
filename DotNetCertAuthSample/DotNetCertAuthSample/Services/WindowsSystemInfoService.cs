@@ -204,10 +204,16 @@ public class WindowsSystemInfoService : ISystemInfoService
             manager.CommitChanges();
             return new(
                 true,
-                $"IIS certificate set successfully for {DescribeAll(targets)}"
+                "IIS certificate set successfully for "
+                    + string.Join(
+                        ", ",
+                        targets
+                            .Select(target => Describe(target.Site, target.Binding))
+                            .Where(description => !movedAlongBindings.Contains(description))
+                    )
                     + (
                         movedAlongBindings.Count > 0
-                            ? $", including {string.Join(", ", movedAlongBindings)}, which share an "
+                            ? $", together with {string.Join(", ", movedAlongBindings)}, which share an "
                                 + "IP address and port without SNI and already served the same certificate"
                             : string.Empty
                     )
@@ -681,8 +687,8 @@ public class WindowsSystemInfoService : ISystemInfoService
         {
             return $"No https binding of IIS site '{siteName}' was changed, because changing "
                 + $"{string.Join("; ", sharedEndpointBindings)} would also change the certificate "
-                + "those other bindings serve, and they do not all serve the same certificate for "
-                + "names this one covers. Turn on SNI (Require Server Name Indication) for the "
+                + "those other bindings serve, and they do not all already serve one certificate (or "
+                + "have none yet) for names this one covers. Turn on SNI (Require Server Name Indication) for the "
                 + "binding or give it its own IP address or port, then run this again"
                 + DescribeSkipped(centralCertStoreBindings, foreignNameBindings, []);
         }
@@ -712,8 +718,8 @@ public class WindowsSystemInfoService : ISystemInfoService
         {
             skipped.Add(
                 $"{string.Join("; ", sharedEndpointBindings)}, because without SNI changing it would "
-                    + "change the certificate those bindings serve too, and they do not all serve the "
-                    + "same certificate for names this one covers"
+                    + "change the certificate those bindings serve too, and they do not all already serve "
+                    + "one certificate (or have none yet) for names this one covers"
             );
         }
         if (foreignNameBindings.Count > 0)

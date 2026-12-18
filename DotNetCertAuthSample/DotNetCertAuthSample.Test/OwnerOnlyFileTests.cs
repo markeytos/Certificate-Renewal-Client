@@ -108,14 +108,39 @@ public sealed class OwnerOnlyFileTests : IDisposable
         Assert.NotNull(new FileInfo(link).LinkTarget);
     }
 
+    /// <summary>
+    /// A link to a file that does not exist yet reads as an existing file in .NET; the file it
+    /// leads to is new, so it is created owner-only.
+    /// </summary>
     [Fact]
-    public void New_Folders_Are_Owner_Only()
+    public void A_Link_To_A_Missing_File_Creates_It_Owner_Only()
     {
-        string path = Path.Combine(_root, "a", "b");
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Creating a symbolic link on Windows needs a privilege tests do not have.");
+        }
+        string target = Path.Combine(_root, "release", "app.pfx");
+        Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+        string link = Path.Combine(_root, "app.pfx");
+        File.CreateSymbolicLink(link, target);
+
+        OwnerOnlyFile.WriteAllBytes(link, [7, 8, 9]);
+
+        Assert.Equal(new byte[] { 7, 8, 9 }, File.ReadAllBytes(target));
+        OwnerOnlyAssert.File(target);
+        Assert.NotNull(new FileInfo(link).LinkTarget);
+    }
+
+    [Fact]
+    public void New_Folders_And_Their_Missing_Parents_Are_Owner_Only()
+    {
+        string parent = Path.Combine(_root, "a");
+        string path = Path.Combine(parent, "b");
 
         OwnerOnlyFile.CreateDirectory(path);
 
         OwnerOnlyAssert.Directory(path);
+        OwnerOnlyAssert.Directory(parent);
     }
 
     private static CertificateManager CreateManager()

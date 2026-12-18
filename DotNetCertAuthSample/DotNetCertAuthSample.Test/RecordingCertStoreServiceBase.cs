@@ -15,6 +15,9 @@ internal class RecordingCertStoreServiceBase(List<X509Certificate2>? certificate
 {
     public List<string> RequestedKeyProviders { get; } = [];
 
+    /// <summary>Every request built and every discard, in order.</summary>
+    public List<string> Events { get; } = [];
+
     public string CreateCSR(
         string subjectName,
         List<string> sans,
@@ -29,13 +32,17 @@ internal class RecordingCertStoreServiceBase(List<X509Certificate2>? certificate
     )
     {
         RequestedKeyProviders.Add(keyProvider);
+        Events.Add($"request:{keyProvider}");
         throw new InvalidOperationException("Stopped before contacting EZCA.");
     }
 
     public RSA ConvertToDotnetRSA(RsaPrivateCrtKeyParameters rsaParams) =>
         throw new NotSupportedException();
 
-    public void DiscardPendingRequest() { }
+    public void DiscardPendingRequest()
+    {
+        Events.Add("discard");
+    }
 
     public void InstallCertificate(
         X509Certificate2 cert,

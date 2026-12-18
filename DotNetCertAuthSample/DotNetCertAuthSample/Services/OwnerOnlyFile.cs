@@ -27,12 +27,14 @@ public static class OwnerOnlyFile
 
     public static void WriteAllBytes(string path, byte[] content)
     {
-        if (File.Exists(path))
+        string? newFilePath = GetNewFilePath(path);
+        if (newFilePath == null)
         {
             File.WriteAllBytes(path, content);
             return;
         }
 
+        path = newFilePath;
         FileStream stream = CreateNew(path);
         try
         {
@@ -58,6 +60,28 @@ public static class OwnerOnlyFile
     }
 
     /// <summary>
+    /// Where a new file has to be created for <paramref name="path"/>, or null when it names a
+    /// file that exists. A symbolic link whose target does not exist yet counts as missing, and
+    /// its target is the file to create: .NET reports such a link as an existing file, and
+    /// writing through it would create the target with default permissions.
+    /// </summary>
+    private static string? GetNewFilePath(string path)
+    {
+        FileInfo file = new(path);
+        if (file.LinkTarget == null)
+        {
+            return file.Exists ? null : path;
+        }
+
+        FileSystemInfo? target = file.ResolveLinkTarget(returnFinalTarget: true);
+        if (target == null)
+        {
+            return file.Exists ? null : path;
+        }
+        return target.Exists ? null : target.FullName;
+    }
+
+    /// <summary>
     /// Creates the folder, and any missing parent, readable by its owner only. A folder that
     /// already exists is left as it is: it may be shared on purpose, and the files written into
     /// it protect themselves.
@@ -75,10 +99,24 @@ public static class OwnerOnlyFile
         }
         else
         {
-            Directory.CreateDirectory(
-                path,
-                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
-            );
+            // Directory.CreateDirectory applies the mode to the last folder only, so each
+            // missing level is created on its own, outermost first.
+            Stack<string> missing = new();
+            for (
+                string? level = Path.GetFullPath(path);
+                !string.IsNullOrEmpty(level) && !Directory.Exists(level);
+                level = Path.GetDirectoryName(level)
+            )
+            {
+                missing.Push(level);
+            }
+            foreach (string level in missing)
+            {
+                Directory.CreateDirectory(
+                    level,
+                    UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
+                );
+            }
         }
     }
 

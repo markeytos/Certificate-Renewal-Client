@@ -11,13 +11,7 @@ public class LinuxStoreService : IStoreService
 
     public LinuxStoreService()
     {
-        // DoNotVerify: without it the folder comes back empty when ~/.local/share does not exist
-        // yet (common for root on a minimal server), which made the store a path relative to
-        // whatever directory the command happened to run in.
-        string homeDir = Environment.GetFolderPath(
-            Environment.SpecialFolder.LocalApplicationData,
-            Environment.SpecialFolderOption.DoNotVerify
-        );
+        string homeDir = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
         _userStorePath = Path.Combine(homeDir, "keytos", "certs");
     }
 
