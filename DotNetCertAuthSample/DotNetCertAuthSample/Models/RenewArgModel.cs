@@ -84,9 +84,11 @@ public class RenewArgModel
         'p',
         "KeyProvider",
         Required = false,
-        HelpText = "Certificate Key Provider (Default: the provider that holds the key of the "
-            + "certificate being renewed, so a TPM or KSP key stays there; Microsoft Enhanced "
-            + "Cryptographic Provider v1.0 when that cannot be read)"
+        HelpText = "Certificate Key Provider (Default: a key in the TPM (Microsoft Platform Crypto "
+            + "Provider) or the Microsoft Software Key Storage Provider stays there, except that a "
+            + "TPM key moves to the Software Key Storage Provider when --Path asks for a PFX; any "
+            + "other key, and a certificate from --SourceFile, gets Microsoft Enhanced "
+            + "Cryptographic Provider v1.0)"
     )]
     public string? KeyProvider { get; set; }
 

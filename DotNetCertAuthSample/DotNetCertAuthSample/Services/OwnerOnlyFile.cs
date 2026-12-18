@@ -13,6 +13,9 @@ namespace DotNetCertAuthSample.Services;
 /// handle, and a new file in an existing folder would otherwise inherit that folder's
 /// permissions (C:\ grants every user read access).
 ///
+/// On a Windows network share the file takes the share's permissions instead (see
+/// IsWindowsNetworkPath).
+///
 /// A file that already exists is rewritten in place and keeps its owner, permissions and ACL,
 /// and a symbolic link is followed. Those were set by whoever placed the file there, typically
 /// so that the service using the key can read it, and replacing them would lock that service
@@ -28,7 +31,7 @@ public static class OwnerOnlyFile
     public static void WriteAllBytes(string path, byte[] content)
     {
         string? newFilePath = GetNewFilePath(path);
-        if (newFilePath == null)
+        if (newFilePath == null || IsWindowsNetworkPath(path))
         {
             File.WriteAllBytes(path, content);
             return;
@@ -96,6 +99,11 @@ public static class OwnerOnlyFile
         }
 
         string fullPath = Path.GetFullPath(path);
+        if (IsWindowsNetworkPath(fullPath))
+        {
+            Directory.CreateDirectory(fullPath);
+            return;
+        }
         string? parent = Path.GetDirectoryName(
             fullPath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
         );
@@ -114,6 +122,36 @@ public static class OwnerOnlyFile
                 fullPath,
                 UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute
             );
+        }
+    }
+
+    /// <summary>
+    /// A path on a share. The owner-only ACL names SYSTEM, Administrators and the local account,
+    /// which on the file server mean its own accounts: a scheduled renewal running as SYSTEM
+    /// reaches the share as the computer account, which would not be in the list, so it could
+    /// create the file once and never rewrite it. Files there take the share's permissions, as
+    /// they always did.
+    /// </summary>
+    internal static bool IsWindowsNetworkPath(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+        try
+        {
+            string fullPath = Path.GetFullPath(path);
+            if (new Uri(fullPath).IsUnc)
+            {
+                return true;
+            }
+            string? root = Path.GetPathRoot(fullPath);
+            return !string.IsNullOrEmpty(root)
+                && new DriveInfo(root).DriveType == DriveType.Network;
+        }
+        catch (Exception ex) when (ex is ArgumentException or UriFormatException or IOException)
+        {
+            return false;
         }
     }
 

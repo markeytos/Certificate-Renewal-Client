@@ -492,8 +492,8 @@ public class CertificateManager(
     /// <summary>
     /// The key provider for the renewed key: the one the caller named, otherwise the TPM or
     /// software KSP when that is where the key being replaced lives, so that renewing such a
-    /// certificate does not quietly move its key into the legacy software CSP. Any other key
-    /// gets the legacy CSP default this client has always used (see KeyProviders.ForRenewal).
+    /// certificate does not quietly move its key elsewhere. Any other key gets the command's own
+    /// default, <paramref name="defaultKeyProvider"/> (see KeyProviders.ForRenewal).
     /// </summary>
     private string GetRenewalKeyProvider(
         X509Certificate2 cert,
@@ -548,7 +548,12 @@ public class CertificateManager(
         {
             LogInformation(
                 $"The key being renewed is in '{currentKeyProvider}'. The renewed key is created in "
-                    + $"'{keyProvider}'; pass --KeyProvider to choose a provider"
+                    + $"'{keyProvider}'"
+                    + (
+                        defaultKeyProvider == KeyProviders.RenewDefault
+                            ? "; pass --KeyProvider to choose a provider"
+                            : string.Empty
+                    )
             );
         }
         return keyProvider;
