@@ -261,7 +261,8 @@ public class CertificateManager(
                 cert,
                 values.LocalCertStore,
                 requestedKeyProvider: null,
-                makePrivateKeyExportable: false
+                makePrivateKeyExportable: false,
+                defaultKeyProvider: KeyProviders.RenewAllDefault
             );
             LogInformation("Renewing certificate");
             EZCAClientClass ezcaClient = new(_httpClient, _logger, values.url);
@@ -366,6 +367,7 @@ public class CertificateManager(
                 values.LocalCertStore,
                 values.KeyProvider,
                 ShouldMakePrivateKeyExportable(values.Path),
+                KeyProviders.RenewDefault,
                 values.KeyLength,
                 // A key loaded from a file lives wherever .NET happened to import it, which says
                 // nothing about where the renewed key belongs.
@@ -419,6 +421,7 @@ public class CertificateManager(
         bool localStore,
         string? requestedKeyProvider,
         bool makePrivateKeyExportable,
+        string defaultKeyProvider,
         int? keyLengthOverride = null,
         bool keepCurrentKeyProvider = true
     )
@@ -427,6 +430,7 @@ public class CertificateManager(
             cert,
             requestedKeyProvider,
             makePrivateKeyExportable,
+            defaultKeyProvider,
             keepCurrentKeyProvider
         );
         X509KeyUsageFlags? keyUsages = null;
@@ -495,6 +499,7 @@ public class CertificateManager(
         X509Certificate2 cert,
         string? requestedKeyProvider,
         bool makePrivateKeyExportable,
+        string defaultKeyProvider,
         bool keepCurrentKeyProvider
     )
     {
@@ -505,11 +510,15 @@ public class CertificateManager(
 
         if (!keepCurrentKeyProvider)
         {
-            return KeyProviders.ForRenewal(null, makePrivateKeyExportable);
+            return KeyProviders.ForRenewal(null, makePrivateKeyExportable, defaultKeyProvider);
         }
 
         string? currentKeyProvider = KeyProviders.GetKeyProviderName(cert);
-        string keyProvider = KeyProviders.ForRenewal(currentKeyProvider, makePrivateKeyExportable);
+        string keyProvider = KeyProviders.ForRenewal(
+            currentKeyProvider,
+            makePrivateKeyExportable,
+            defaultKeyProvider
+        );
         if (currentKeyProvider == null)
         {
             if (OperatingSystem.IsWindows())

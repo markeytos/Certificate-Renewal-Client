@@ -26,27 +26,48 @@ public class RenewalKeyProviderTests
     // A TPM key cannot be exported, so a renewal that has to write a PFX moves to software CNG.
     [InlineData(KeyProviders.PlatformCrypto, true, KeyProviders.SoftwareKeyStorage)]
     [InlineData("microsoft platform crypto provider", false, KeyProviders.PlatformCrypto)]
-    // Other CSPs are the same family as the default, and the SChannel CSP only works with the
-    // key spec CertEnroll is given, so they all get the default as before.
+    // Other CSPs and hardware that may want a PIN or refuse the key get the command's default.
     [InlineData("Microsoft RSA SChannel Cryptographic Provider", false, KeyProviders.LegacyCsp)]
     [InlineData(
         "Microsoft Enhanced RSA and AES Cryptographic Provider",
         false,
         KeyProviders.LegacyCsp
     )]
-    [InlineData("Microsoft Strong Cryptographic Provider", false, KeyProviders.LegacyCsp)]
-    // Hardware that may want a PIN or refuse the key is only used when asked for by name.
     [InlineData("Microsoft Smart Card Key Storage Provider", false, KeyProviders.LegacyCsp)]
-    [InlineData("Microsoft Base Smart Card Crypto Provider", false, KeyProviders.LegacyCsp)]
-    [InlineData("Contoso HSM Key Storage Provider", false, KeyProviders.LegacyCsp)]
     [InlineData("Contoso HSM Key Storage Provider", true, KeyProviders.LegacyCsp)]
-    public void ForRenewal_Keeps_The_Current_Provider(
+    public void ForRenewal_Keeps_Tpm_And_Ksp_Keys_And_Defaults_The_Rest(
         string? current,
         bool exportable,
         string expected
     )
     {
-        Assert.Equal(expected, KeyProviders.ForRenewal(current, exportable));
+        Assert.Equal(
+            expected,
+            KeyProviders.ForRenewal(current, exportable, KeyProviders.LegacyCsp)
+        );
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(KeyProviders.LegacyCsp)]
+    [InlineData("Microsoft Smart Card Key Storage Provider")]
+    public void ForRenewal_Uses_The_Default_It_Is_Given(string? current)
+    {
+        Assert.Equal(
+            KeyProviders.SoftwareKeyStorage,
+            KeyProviders.ForRenewal(current, false, KeyProviders.SoftwareKeyStorage)
+        );
+    }
+
+    /// <summary>
+    /// renewAll used to name no provider, and CertEnroll then creates the key in the software
+    /// KSP; renew's --KeyProvider defaulted to the legacy CSP. Each keeps its own default.
+    /// </summary>
+    [Fact]
+    public void Each_Command_Keeps_Its_Previous_Default()
+    {
+        Assert.Equal(KeyProviders.SoftwareKeyStorage, KeyProviders.RenewAllDefault);
+        Assert.Equal(KeyProviders.LegacyCsp, KeyProviders.RenewDefault);
     }
 
     /// <summary>
@@ -64,11 +85,15 @@ public class RenewalKeyProviderTests
         );
     }
 
-    private static string ExpectedProviderOf(X509Certificate2 cert) =>
+    /// <summary>
+    /// The provider a renewal should ask for: on Windows the one holding the test key (the
+    /// software KSP); elsewhere keys live in no named provider, so the command's default.
+    /// </summary>
+    private static string ExpectedProviderOf(X509Certificate2 cert, string commandDefault) =>
         OperatingSystem.IsWindows()
             ? KeyProviders.GetKeyProviderName(cert)
                 ?? throw new InvalidOperationException("The test key reports no provider.")
-            : KeyProviders.LegacyCsp;
+            : commandDefault;
 
     [Fact]
     public void GetKeyProviderName_Reads_The_Provider_Of_A_Cng_Key()
@@ -145,7 +170,10 @@ public class RenewalKeyProviderTests
 
         await manager.CallCertActionAsync();
 
-        Assert.Equal(ExpectedProviderOf(cert), Assert.Single(store.RequestedKeyProviders));
+        Assert.Equal(
+            ExpectedProviderOf(cert, KeyProviders.RenewAllDefault),
+            Assert.Single(store.RequestedKeyProviders)
+        );
     }
 
     [Fact]
@@ -158,10 +186,58 @@ public class RenewalKeyProviderTests
 
         await manager.CallCertActionAsync();
 
-        Assert.Equal(ExpectedProviderOf(cert), Assert.Single(store.RequestedKeyProviders));
+        Assert.Equal(
+            ExpectedProviderOf(cert, KeyProviders.RenewDefault),
+            Assert.Single(store.RequestedKeyProviders)
+        );
     }
 
 #if WINDOWS
+    /// <summary>
+    /// renewAll used to put every renewed key in the software KSP (it named no provider), so a
+    /// key in the legacy CSP, which create and createDC use by default, still moves there.
+    /// </summary>
+    [Fact]
+    public async Task RenewAll_Moves_A_Legacy_Csp_Key_To_The_Software_Ksp_As_Before()
+    {
+        CspParameters parameters = new(1, KeyProviders.LegacyCsp)
+        {
+            KeyContainerName = "ezca-renewall-csp-test-" + Guid.NewGuid().ToString("N"),
+            KeyNumber = (int)KeyNumber.Exchange,
+        };
+        using RSACryptoServiceProvider key = new(2048, parameters);
+        try
+        {
+            using X509Certificate2 ca = TestCertificates.CreateCa("ZZ Provider CA");
+            CertificateRequest request = new(
+                "CN=csp.renewall.test",
+                key,
+                HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1
+            );
+            using X509Certificate2 issued = request.Create(
+                ca,
+                DateTimeOffset.UtcNow.AddDays(-90),
+                DateTimeOffset.UtcNow.AddDays(3),
+                [9, 9, 9, 9]
+            );
+            using X509Certificate2 cert = issued.CopyWithPrivateKey(key);
+            Assert.Equal(KeyProviders.LegacyCsp, KeyProviders.GetKeyProviderName(cert));
+            RecordingCertStoreServiceBase store = new([cert]);
+            CertificateManager manager = new(store, new NoSystemInfo(), new EmptySettings());
+            manager.InitializeManager(new RenewAllArgModel { authoritySubjectKeys = "0A1B2C3D" });
+
+            await manager.CallCertActionAsync();
+
+            Assert.Equal([KeyProviders.SoftwareKeyStorage], store.RequestedKeyProviders);
+        }
+        finally
+        {
+            key.PersistKeyInCsp = false;
+            key.Clear();
+        }
+    }
+
     /// <summary>
     /// A TPM key the renewal chose by itself falls back to the software KSP when the TPM cannot
     /// create the new key, as a device enrollment does. Needs a usable TPM, so it is skipped on

@@ -8,6 +8,7 @@ public class LinuxStoreService : IStoreService
     private readonly string _userStorePath;
     private readonly string _machineStorePath = "/etc/keytos/certs";
     private const string CertEnding = "pfx";
+    private const string ExpiredFolder = "expired";
 
     public LinuxStoreService()
     {
@@ -159,11 +160,31 @@ public class LinuxStoreService : IStoreService
         return null;
     }
 
+    /// <summary>
+    /// Takes the certificate out of the store by moving its files into an "expired" folder
+    /// inside it, which searches do not look into. The PFX is the only copy of its private key,
+    /// which may still be needed (to decrypt something encrypted to it, say), so it is kept, as
+    /// a Windows store keeps the key container of a certificate it removes.
+    /// </summary>
     public void RemoveCertificateFromStore(X509Certificate2 certificate, bool localStore)
     {
         string storePath = GetStorePath(localStore);
-        File.Delete(Path.Combine(storePath, GetFileNameFromCertificate(certificate)));
-        File.Delete(Path.Combine(storePath, GetPasswordFileNameFromCertificate(certificate)));
+        string archivePath = Path.Combine(storePath, ExpiredFolder);
+        OwnerOnlyFile.CreateDirectory(archivePath);
+        foreach (
+            string fileName in new[]
+            {
+                GetFileNameFromCertificate(certificate),
+                GetPasswordFileNameFromCertificate(certificate),
+            }
+        )
+        {
+            string source = Path.Combine(storePath, fileName);
+            if (File.Exists(source))
+            {
+                File.Move(source, Path.Combine(archivePath, fileName), overwrite: true);
+            }
+        }
     }
 
     public void WriteCertificateWithPrivateKeyToStore(

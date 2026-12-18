@@ -80,12 +80,16 @@ public static class KeyProviders
     /// <summary>
     /// The provider a renewal uses when the caller did not name one. A key in the TPM or the
     /// software KSP stays there; a TPM key that has to be exported to a PFX moves to the software
-    /// KSP, since the TPM cannot export it. Every other key gets the legacy CSP this client has
-    /// always used: other CSPs are the same family, and a smart card or third party HSM provider
-    /// may need a PIN, refuse an exportable key, or not suit an unattended renewal, so keeping
-    /// such a key there is left to an explicit --KeyProvider.
+    /// KSP, since the TPM cannot export it. Every other key gets the command's own default
+    /// (<paramref name="defaultKeyProvider"/>), the provider it has always used: a smart card or
+    /// third party HSM provider may need a PIN, refuse an exportable key, or not suit an
+    /// unattended renewal, so keeping such a key there is left to an explicit --KeyProvider.
     /// </summary>
-    public static string ForRenewal(string? currentKeyProvider, bool makePrivateKeyExportable)
+    public static string ForRenewal(
+        string? currentKeyProvider,
+        bool makePrivateKeyExportable,
+        string defaultKeyProvider
+    )
     {
         if (
             string.Equals(
@@ -103,8 +107,17 @@ public static class KeyProviders
             return makePrivateKeyExportable ? SoftwareKeyStorage : PlatformCrypto;
         }
 
-        return LegacyCsp;
+        return defaultKeyProvider;
     }
+
+    /// <summary>
+    /// The provider renewAll used before it kept TPM and KSP keys in place: it named none, and
+    /// CertEnroll then creates the key in the software KSP.
+    /// </summary>
+    public const string RenewAllDefault = SoftwareKeyStorage;
+
+    /// <summary>The documented default of renew's --KeyProvider.</summary>
+    public const string RenewDefault = LegacyCsp;
 
     private static string? NullIfBlank(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value;

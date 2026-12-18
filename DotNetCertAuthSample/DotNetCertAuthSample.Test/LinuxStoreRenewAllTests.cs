@@ -175,6 +175,19 @@ public sealed class LinuxStoreRenewAllTests : IDisposable
             File.Exists(Path.Combine(_userStore, $"{longExpired.Thumbprint}_password.txt"))
         );
         Assert.True(File.Exists(Path.Combine(_userStore, $"{current.Thumbprint}.pfx")));
+        // The expired certificate's key is set aside, not destroyed, and still opens.
+        string archive = Path.Combine(_userStore, "expired");
+        OwnerOnlyAssert.Directory(archive);
+        using X509Certificate2 archived = X509CertificateLoader.LoadPkcs12FromFile(
+            Path.Combine(archive, $"{longExpired.Thumbprint}.pfx"),
+            File.ReadAllText(Path.Combine(archive, $"{longExpired.Thumbprint}_password.txt"))
+        );
+        Assert.True(archived.HasPrivateKey);
+        Assert.Empty(
+            new UnifiedCertStoreService(store)
+                .GetCertificatesIssuedByCaSki(TestCertificates.GetSubjectKeyIdentifier(ca), false)
+                .Where(cert => cert.Thumbprint == longExpired.Thumbprint)
+        );
     }
 
     [Fact]
