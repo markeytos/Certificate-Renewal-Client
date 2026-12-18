@@ -83,6 +83,19 @@ This application supports **Windows**, **Mac**, **Linux** platforms:
 
 Please refer to the [Keytos documentation](https://www.keytos.io/docs/azure-pki/pki-tooling/ezca-cert-renewal-client/#how-to-manage-your-ezca-resources-with-the-ezca-certificate-renewal-client) for instructions on how to use the tool and example commands!
 
+### Experimental: `agent-spawn` (Entra Agent ID proof of concept)
+
+The `agent-spawn` verb is an **experimental proof of concept** for testing
+[Microsoft Entra Agent ID](https://learn.microsoft.com/entra/agent-id/) with EZCA. It runs a
+local Docker container as an Entra agent identity: EZCA issues a short-lived certificate that the
+agent's blueprint trusts, and the container gets tokens through a standard managed identity
+endpoint without ever seeing a credential.
+
+The command and its code are provided for reference only. **Do not take a production
+dependency on this code path.** To talk through your use case for agentic identities,
+[reach out to the Keytos team](https://calendly.com/keytos/identityexpert). Setup and usage are in
+[the agent-spawn guide](DotNetCertAuthSample/DotNetCertAuthSample/Agent/README.md).
+
 ## Development 
 If you want to contribute or customize the application, you can clone the repository and build it using .NET 10 SDK. Make sure to have the necessary dependencies installed and follow the Keytos code best practices for contributions. 
 
