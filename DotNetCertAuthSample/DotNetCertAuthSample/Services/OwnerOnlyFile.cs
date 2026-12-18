@@ -1,7 +1,9 @@
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace DotNetCertAuthSample.Services;
 
@@ -31,7 +33,7 @@ public static class OwnerOnlyFile
     public static void WriteAllBytes(string path, byte[] content)
     {
         string? newFilePath = GetNewFilePath(path);
-        if (newFilePath == null || IsOnWindowsShare(newFilePath))
+        if (newFilePath == null || IsWindowsNetworkPath(newFilePath))
         {
             File.WriteAllBytes(path, content);
             return;
@@ -99,7 +101,7 @@ public static class OwnerOnlyFile
         }
 
         string fullPath = Path.GetFullPath(path);
-        if (IsOnWindowsShare(fullPath))
+        if (IsWindowsNetworkPath(fullPath))
         {
             Directory.CreateDirectory(fullPath);
             return;
@@ -126,11 +128,16 @@ public static class OwnerOnlyFile
     }
 
     /// <summary>
-    /// A path on a share. The owner-only ACL names SYSTEM, Administrators and the local account,
-    /// which on the file server mean its own accounts: a scheduled renewal running as SYSTEM
-    /// reaches the share as the computer account, which would not be in the list, so it could
-    /// create the file once and never rewrite it. Files there take the share's permissions, as
-    /// they always did.
+    /// Whether <paramref name="path"/> leads to a share. The owner-only ACL names SYSTEM,
+    /// Administrators and the local account, which on the file server mean its own accounts: a
+    /// scheduled renewal running as SYSTEM reaches the share as the computer account, which would
+    /// not be in the list, so it could create the file once and never rewrite it. Files there
+    /// take the share's permissions, as they always did.
+    ///
+    /// Windows is asked where the nearest existing folder on the path really is, which follows
+    /// every symbolic link, junction and mapped drive along the way and accepts any path prefix:
+    /// anything on a share comes back as \\?\UNC\server\share. Only when no part of the path
+    /// exists is the text of the path itself judged.
     /// </summary>
     internal static bool IsWindowsNetworkPath(string path)
     {
@@ -138,56 +145,127 @@ public static class OwnerOnlyFile
         {
             return false;
         }
+
+        string fullPath;
         try
         {
-            string fullPath = Path.GetFullPath(path);
-            if (
-                fullPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)
-                || fullPath.StartsWith(@"\\.\UNC\", StringComparison.OrdinalIgnoreCase)
-            )
-            {
-                return true;
-            }
-            if (new Uri(fullPath).IsUnc)
-            {
-                return true;
-            }
-            string? root = Path.GetPathRoot(fullPath);
-            return !string.IsNullOrEmpty(root)
-                && new DriveInfo(root).DriveType == DriveType.Network;
+            fullPath = Path.GetFullPath(path);
         }
-        catch (Exception ex) when (ex is ArgumentException or UriFormatException or IOException)
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
         {
             return false;
         }
-    }
 
-    /// <summary>
-    /// Whether <paramref name="path"/>, or the folder it goes into once a link there is
-    /// followed, is on a share: a local junction or symbolic link can lead to one.
-    /// </summary>
-    private static bool IsOnWindowsShare(string path)
-    {
-        if (!OperatingSystem.IsWindows())
+        for (
+            string? level = fullPath;
+            !string.IsNullOrEmpty(level);
+            level = Path.GetDirectoryName(level)
+        )
         {
-            return false;
+            if (!Directory.Exists(level))
+            {
+                continue;
+            }
+            string? finalPath = GetFinalPath(level);
+            if (finalPath != null)
+            {
+                return IsUncPath(finalPath);
+            }
+            break;
         }
-        if (IsWindowsNetworkPath(path))
+
+        if (IsUncPath(fullPath))
         {
             return true;
         }
         try
         {
-            string? folder = Path.GetDirectoryName(Path.GetFullPath(path));
-            FileSystemInfo? target = string.IsNullOrEmpty(folder)
-                ? null
-                : new DirectoryInfo(folder).ResolveLinkTarget(returnFinalTarget: true);
-            return target != null && IsWindowsNetworkPath(target.FullName);
+            string? root = Path.GetPathRoot(fullPath);
+            return !string.IsNullOrEmpty(root)
+                && new DriveInfo(root).DriveType == DriveType.Network;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is ArgumentException or IOException)
         {
             return false;
         }
+    }
+
+    private static bool IsUncPath(string path) =>
+        path.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWith(@"\\.\UNC\", StringComparison.OrdinalIgnoreCase)
+        || (
+            path.StartsWith(@"\\", StringComparison.Ordinal)
+            && !path.StartsWith(@"\\?\", StringComparison.Ordinal)
+            && !path.StartsWith(@"\\.\", StringComparison.Ordinal)
+        );
+
+    /// <summary>
+    /// The path Windows resolves <paramref name="directory"/> to, links and drive mappings
+    /// followed, or null when it cannot tell.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static string? GetFinalPath(string directory)
+    {
+        const uint FileReadAttributes = 0x80;
+        const uint ShareAll = 0x7;
+        const uint OpenExisting = 3;
+        const uint BackupSemantics = 0x02000000;
+        using SafeFileHandle handle = NativeMethods.CreateFileW(
+            directory,
+            FileReadAttributes,
+            ShareAll,
+            IntPtr.Zero,
+            OpenExisting,
+            BackupSemantics,
+            IntPtr.Zero
+        );
+        if (handle.IsInvalid)
+        {
+            return null;
+        }
+        char[] buffer = new char[1024];
+        uint length = NativeMethods.GetFinalPathNameByHandleW(
+            handle,
+            buffer,
+            (uint)buffer.Length,
+            0
+        );
+        if (length == 0)
+        {
+            return null;
+        }
+        if (length > buffer.Length)
+        {
+            buffer = new char[length];
+            length = NativeMethods.GetFinalPathNameByHandleW(handle, buffer, length, 0);
+            if (length == 0 || length > buffer.Length)
+            {
+                return null;
+            }
+        }
+        return new string(buffer, 0, (int)length);
+    }
+
+    private static class NativeMethods
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern SafeFileHandle CreateFileW(
+            string fileName,
+            uint desiredAccess,
+            uint shareMode,
+            IntPtr securityAttributes,
+            uint creationDisposition,
+            uint flagsAndAttributes,
+            IntPtr templateFile
+        );
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        internal static extern uint GetFinalPathNameByHandleW(
+            SafeFileHandle file,
+            [Out] char[] filePath,
+            uint filePathLength,
+            uint flags
+        );
     }
 
     private static FileStream CreateNew(string path)

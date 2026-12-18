@@ -101,6 +101,7 @@ public sealed class LinuxStoreRenewAllTests : IDisposable
         if (OperatingSystem.IsWindows() || Environment.UserName == "root")
         {
             Assert.Skip("Needs Unix permissions that apply to the running account.");
+            return;
         }
         Directory.CreateDirectory(_userStore);
         string parent = Path.GetDirectoryName(_userStore)!;

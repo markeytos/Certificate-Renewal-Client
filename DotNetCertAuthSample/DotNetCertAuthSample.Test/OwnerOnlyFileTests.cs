@@ -170,6 +170,44 @@ public sealed class OwnerOnlyFileTests : IDisposable
     public void A_Local_Path_Is_Not_A_Share()
     {
         Assert.False(OwnerOnlyFile.IsWindowsNetworkPath(Path.Combine(_root, "local.pfx")));
+        Assert.False(
+            OwnerOnlyFile.IsWindowsNetworkPath(Path.Combine(_root, "new", "deeper", "local.pfx"))
+        );
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(
+                OwnerOnlyFile.IsWindowsNetworkPath(@"\\?\" + Path.Combine(_root, "x.pfx"))
+            );
+        }
+    }
+
+    /// <summary>
+    /// A real share, reached through every form a path to it can take: Windows resolves where
+    /// the nearest existing folder really is, so the form does not matter. Uses the machine's
+    /// own administrative share, so it needs an account that can open it.
+    /// </summary>
+    [Fact]
+    public void A_Real_Share_Is_Recognised_In_Every_Form()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Windows shares only.");
+        }
+        string drive = Path.GetPathRoot(_root)!.TrimEnd('\\').TrimEnd(':');
+        string shareRoot = $@"\\localhost\{drive}$";
+        if (!Directory.Exists(shareRoot))
+        {
+            Assert.Skip($"{shareRoot} cannot be opened by this account.");
+        }
+        string relative = _root[Path.GetPathRoot(_root)!.Length..];
+        string onShare = Path.Combine(shareRoot, relative, "new", "app.pfx");
+
+        Assert.True(OwnerOnlyFile.IsWindowsNetworkPath(onShare));
+        Assert.True(
+            OwnerOnlyFile.IsWindowsNetworkPath(
+                Path.Combine($@"\\?\UNC\localhost\{drive}$", relative, "app.pfx")
+            )
+        );
     }
 
     private static CertificateManager CreateManager()
