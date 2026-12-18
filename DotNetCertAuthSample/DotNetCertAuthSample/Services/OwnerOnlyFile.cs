@@ -156,6 +156,15 @@ public static class OwnerOnlyFile
             return false;
         }
 
+        // A path written as a share cannot lead anywhere else; deciding it from the text keeps
+        // an unreachable server from costing a network timeout at every level below.
+        if (IsUncPath(fullPath))
+        {
+            return true;
+        }
+
+        // Where a folder cannot be resolved (no access to its attributes, say), the next one up
+        // is tried: the nearest folder that resolves still shows where the path leads.
         for (
             string? level = fullPath;
             !string.IsNullOrEmpty(level);
@@ -171,13 +180,8 @@ public static class OwnerOnlyFile
             {
                 return IsUncPath(finalPath);
             }
-            break;
         }
 
-        if (IsUncPath(fullPath))
-        {
-            return true;
-        }
         try
         {
             string? root = Path.GetPathRoot(fullPath);
@@ -223,12 +227,22 @@ public static class OwnerOnlyFile
         {
             return null;
         }
+        // The normalized name first; some redirectors and file systems only give the name the
+        // folder was opened by, which still starts with \\?\UNC\ for a share.
+        const uint NameNormalized = 0x0;
+        const uint NameOpened = 0x8;
+        return GetFinalPathName(handle, NameNormalized) ?? GetFinalPathName(handle, NameOpened);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string? GetFinalPathName(SafeFileHandle handle, uint flags)
+    {
         char[] buffer = new char[1024];
         uint length = NativeMethods.GetFinalPathNameByHandleW(
             handle,
             buffer,
             (uint)buffer.Length,
-            0
+            flags
         );
         if (length == 0)
         {
@@ -237,7 +251,7 @@ public static class OwnerOnlyFile
         if (length > buffer.Length)
         {
             buffer = new char[length];
-            length = NativeMethods.GetFinalPathNameByHandleW(handle, buffer, length, 0);
+            length = NativeMethods.GetFinalPathNameByHandleW(handle, buffer, length, flags);
             if (length == 0 || length > buffer.Length)
             {
                 return null;
