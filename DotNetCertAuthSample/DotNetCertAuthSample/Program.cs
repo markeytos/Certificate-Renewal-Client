@@ -59,6 +59,7 @@ public class Program
                 CreateDCCertificate,
                 SCEPArgModel,
                 RenewAllArgModel,
+                EnrollArgModel,
                 AgentSpawnArgModel
             >(args)
             .MapResult(
@@ -68,6 +69,7 @@ public class Program
                 (CreateDCCertificate operation) => certificateManager.InitializeManager(operation),
                 (SCEPArgModel operation) => certificateManager.InitializeManager(operation),
                 (RenewAllArgModel operation) => certificateManager.InitializeManager(operation),
+                (EnrollArgModel operation) => certificateManager.InitializeManager(operation),
                 (AgentSpawnArgModel operation) =>
                 {
                     agentSpawnArgs = operation;

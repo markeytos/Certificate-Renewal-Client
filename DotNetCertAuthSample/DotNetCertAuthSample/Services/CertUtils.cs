@@ -20,6 +20,33 @@ public static class CertUtils
         return RandomNumberGenerator.GetString(alphanumericCharacters, 30);
     }
 
+    /// <summary>
+    /// Smallest RSA key this client is willing to create.
+    /// </summary>
+    public const int MinimumRsaKeyLength = 2048;
+
+    /// <summary>
+    /// RSA key length used when the key of the certificate being renewed cannot be reused.
+    /// </summary>
+    public const int DefaultRsaKeyLength = 4096;
+
+    /// <summary>
+    /// Returns the RSA key length to reuse when renewing <paramref name="cert"/>, or null when its
+    /// key cannot be reused because it is not RSA or is weaker than <see cref="MinimumRsaKeyLength"/>.
+    /// </summary>
+    public static int? GetReusableRsaKeyLength(X509Certificate2 cert)
+    {
+        ArgumentNullException.ThrowIfNull(cert);
+
+        using RSA? rsa = cert.GetRSAPublicKey();
+        if (rsa == null || rsa.KeySize < MinimumRsaKeyLength)
+        {
+            return null;
+        }
+
+        return rsa.KeySize;
+    }
+
     public static int GetKeyLength(X509Certificate2 cert)
     {
         ArgumentNullException.ThrowIfNull(cert);
@@ -37,6 +64,22 @@ public static class CertUtils
             return ecdsa.KeySize;
 
         throw new ArgumentException("Certificate Key not supported");
+    }
+
+    public static HashAlgorithmName GetHashAlgorithm(X509Certificate2 cert)
+    {
+        ArgumentNullException.ThrowIfNull(cert);
+
+        // Anything else (SHA1, MD5, or an algorithm that does not carry the hash in its OID such
+        // as RSASSA-PSS) falls back to SHA256 so we never sign a request with a weaker hash
+        return cert.SignatureAlgorithm.Value switch
+        {
+            // sha384WithRSAEncryption, ecdsa-with-SHA384
+            "1.2.840.113549.1.1.12" or "1.2.840.10045.4.3.3" => HashAlgorithmName.SHA384,
+            // sha512WithRSAEncryption, ecdsa-with-SHA512
+            "1.2.840.113549.1.1.13" or "1.2.840.10045.4.3.4" => HashAlgorithmName.SHA512,
+            _ => HashAlgorithmName.SHA256,
+        };
     }
 
     public static int GetPercentageOfLifetimeLeft(X509Certificate2 cert)
@@ -158,15 +201,30 @@ public static class CertUtils
                     && NormalizeHex(authorityKeyId) == normalizedTargetSki;
             })
             .ToList();
-        List<X509Certificate2> expiredCertificates = certificates
-            .Where(x => x.NotAfter < DateTime.UtcNow.AddMonths(-1))
-            .ToList();
-        foreach (X509Certificate2 expiredCertificate in expiredCertificates)
+        DateTime utcNow = DateTime.UtcNow;
+        List<X509Certificate2> currentCertificates = new();
+        foreach (X509Certificate2 certificate in certificates)
         {
-            store.Remove(expiredCertificate);
+            if (IsExpiredLongEnoughToRemove(certificate.NotAfter, utcNow))
+            {
+                store.Remove(certificate);
+            }
+            else
+            {
+                currentCertificates.Add(certificate);
+            }
         }
         store.Close();
-        return certificates;
+        return currentCertificates;
+    }
+
+    /// <summary>
+    /// Certificates stay in the store for a month after they expire, so renewAll's rotation
+    /// records must outlive that month (see SettingsService.ShouldKeepRotationRecord).
+    /// </summary>
+    public static bool IsExpiredLongEnoughToRemove(DateTime notAfter, DateTime utcNow)
+    {
+        return notAfter < utcNow.AddMonths(-1);
     }
 
     public static string GetAuthorityKeyIdentifier(X509Certificate2 cert)
@@ -210,6 +268,50 @@ public static class CertUtils
             .Replace(" ", "", StringComparison.Ordinal)
             .Trim()
             .ToUpperInvariant();
+
+    /// <summary>
+    /// The certificate with this thumbprint, or null when the store does not hold it.
+    /// </summary>
+    public static X509Certificate2? FindCertificateByThumbprint(
+        IStoreService storeService,
+        string thumbprint,
+        bool localStore,
+        string? password = null
+    )
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(thumbprint);
+        return storeService
+            .GetAllCertificatesInStore(localStore, password)
+            .FirstOrDefault(storeCertificate =>
+                storeCertificate.Thumbprint.Equals(
+                    thumbprint,
+                    StringComparison.OrdinalIgnoreCase
+                )
+            );
+    }
+
+    /// <summary>
+    /// Turns a bare name into a distinguished name. Both certificate request builders hand the
+    /// subject to a DN parser that rejects a value with no attribute, and the name of a machine
+    /// without an Active Directory computer object is a bare FQDN.
+    /// </summary>
+    public static string EnsureDistinguishedName(string subjectName)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(subjectName);
+        subjectName = subjectName.Trim();
+        try
+        {
+            // Any parsable distinguished name is left alone, not just one that happens to lead
+            // with CN: prefixing "OU=Devices,DC=contoso,DC=com" would make a nonsense common name
+            // out of the whole thing.
+            _ = new X509Name(subjectName);
+            return subjectName;
+        }
+        catch (Exception)
+        {
+            return "CN=" + subjectName;
+        }
+    }
 
     public static string StoreString(bool localStore)
     {

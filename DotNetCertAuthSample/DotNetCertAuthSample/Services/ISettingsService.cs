@@ -14,10 +14,27 @@ public interface ISettingsService
 
 public class SettingsService : ISettingsService
 {
+    private readonly string? _settingsFilePath;
+
+    public SettingsService() { }
+
+    public SettingsService(string settingsFilePath)
+    {
+        if (!Path.IsPathFullyQualified(settingsFilePath))
+        {
+            throw new ArgumentException(
+                "The settings file path must be absolute.",
+                nameof(settingsFilePath)
+            );
+        }
+        _settingsFilePath = settingsFilePath;
+    }
+
     public SettingsModel GetSettings(ILogger? logger)
     {
         string settingsFolder = "certClient";
-        string path = CreateFilePath("certClientSettings.json", settingsFolder);
+        string path =
+            _settingsFilePath ?? CreateFilePath("certClientSettings.json", settingsFolder);
         string settingsString = GetFullFile(path, logger, true);
         SettingsModel result;
         if (string.IsNullOrWhiteSpace(settingsString))
@@ -35,12 +52,27 @@ public class SettingsService : ISettingsService
     public void SaveSettings(SettingsModel settings, ILogger? logger)
     {
         string settingsFolder = "certClient";
-        string path = CreateFilePath("certClientSettings.json", settingsFolder);
+        string path =
+            _settingsFilePath ?? CreateFilePath("certClientSettings.json", settingsFolder);
+        DateTime utcNow = DateTime.UtcNow;
         settings.RotatedCertificates = settings
-            .RotatedCertificates.Where(rc => rc.ExpiryDate > DateTime.UtcNow.AddDays(7))
+            .RotatedCertificates.Where(rc => ShouldKeepRotationRecord(rc.ExpiryDate, utcNow))
             .ToList();
         string settingsString = JsonSerializer.Serialize(settings);
         WriteToFile(path, settingsString, logger, settingsFolder);
+    }
+
+    /// <summary>
+    /// renewAll records the old certificate's thumbprint so the next run does not renew it again.
+    /// That certificate stays in the store until a month after it expires
+    /// (CertUtils.IsExpiredLongEnoughToRemove), so the record has to outlive that month. Records
+    /// are only pruned when the file is saved, so a margin of a week (at least four days around
+    /// month ends) past the store's cutoff keeps the record for as long as renewAll can still see
+    /// the certificate.
+    /// </summary>
+    internal static bool ShouldKeepRotationRecord(DateTime expiryDate, DateTime utcNow)
+    {
+        return !CertUtils.IsExpiredLongEnoughToRemove(expiryDate, utcNow.AddDays(-7));
     }
 
     private static void WriteToFile(string path, string content, ILogger? logger, string folder)

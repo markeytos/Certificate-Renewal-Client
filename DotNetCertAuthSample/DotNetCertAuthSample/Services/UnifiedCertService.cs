@@ -27,17 +27,19 @@ public class UnifiedCertStoreService(IStoreService storeService) : ICertStoreSer
         List<string> ekus,
         string keyProvider = "",
         X509KeyUsageFlags? keyUsage = null,
-        bool makePrivateKeyExportable = false
+        bool makePrivateKeyExportable = false,
+        HashAlgorithmName? hashAlgorithm = null,
+        string? challengePassword = null
     )
     {
         AsymmetricCipherKeyPair keyPair = GenerateKeyPair(keylength);
         X509Name x509Name = new(subjectName);
         X509KeyUsage usage = ConvertDotnetKeyUsagesToBouncy(keyUsage);
         Pkcs10CertificationRequest pkcs10 = new(
-            "SHA256WITHRSA",
+            GetSignatureAlgorithm(keyPair, hashAlgorithm),
             x509Name,
             keyPair.Public,
-            CreateAttributes(sans, ekus, usage),
+            CreateAttributes(sans, ekus, usage, challengePassword),
             keyPair.Private
         );
 
@@ -84,6 +86,26 @@ public class UnifiedCertStoreService(IStoreService storeService) : ICertStoreSer
         return CertUtils.GetCACertificates(caSki, localStore);
     }
 
+    public void DiscardPendingRequest()
+    {
+        // The key only ever lived in this object, so dropping it is all there is to do.
+        _keyPair = null;
+    }
+
+    public X509Certificate2? GetCertificateByThumbprint(
+        string thumbprint,
+        bool localStore,
+        string? password = null
+    )
+    {
+        return CertUtils.FindCertificateByThumbprint(
+            storeService,
+            thumbprint,
+            localStore,
+            password
+        );
+    }
+
     public RSA ConvertToDotnetRSA(RsaPrivateCrtKeyParameters key)
     {
         RSAParameters rsaParams = new()
@@ -115,7 +137,14 @@ public class UnifiedCertStoreService(IStoreService storeService) : ICertStoreSer
             );
         }
 
-        RsaPrivateCrtKeyParameters rsaParams = (RsaPrivateCrtKeyParameters)_keyPair.Private;
+        if (_keyPair.Private is not RsaPrivateCrtKeyParameters rsaParams)
+        {
+            throw new InvalidOperationException(
+                "Only RSA private keys can be attached to a certificate, "
+                    + $"but the key pair created for this request is {_keyPair.Private.GetType().Name}"
+            );
+        }
+
         RSA rsa = ConvertToDotnetRSA(rsaParams);
         return certificate.CopyWithPrivateKey(rsa);
     }
@@ -130,6 +159,16 @@ public class UnifiedCertStoreService(IStoreService storeService) : ICertStoreSer
         }
 
         return csrPemBuilder.ToString();
+    }
+
+    private static string GetSignatureAlgorithm(
+        AsymmetricCipherKeyPair keyPair,
+        HashAlgorithmName? hashAlgorithm
+    )
+    {
+        string hash = (hashAlgorithm ?? HashAlgorithmName.SHA256).Name ?? "SHA256";
+        string keyAlgorithm = keyPair.Public is ECPublicKeyParameters ? "ECDSA" : "RSA";
+        return $"{hash}WITH{keyAlgorithm}";
     }
 
     private static AsymmetricCipherKeyPair GenerateKeyPair(int keyLength)
@@ -203,11 +242,24 @@ public class UnifiedCertStoreService(IStoreService storeService) : ICertStoreSer
     private static DerSet CreateAttributes(
         List<string> sans,
         List<string> ekus,
-        X509KeyUsage keyUsage
+        X509KeyUsage keyUsage,
+        string? challengePassword = null
     )
     {
         List<AttributePkcs> attributes = [];
         X509ExtensionsGenerator extensionsGenerator = new();
+
+        if (!string.IsNullOrWhiteSpace(challengePassword))
+        {
+            // SCEP carries its shared secret as a signed attribute of the request itself, so the
+            // key that signs the request is the one the challenge is bound to.
+            attributes.Add(
+                new AttributePkcs(
+                    PkcsObjectIdentifiers.Pkcs9AtChallengePassword,
+                    new DerSet(new DerPrintableString(challengePassword))
+                )
+            );
+        }
 
         if (sans.Count > 0)
         {
@@ -243,7 +295,9 @@ public class UnifiedCertStoreService(IStoreService storeService) : ICertStoreSer
         List<string> sans
     )
     {
-        GeneralName[] generalNames = sans.Select(san => new GeneralName(GeneralName.DnsName, san))
+        GeneralName[] generalNames = SubjectAlternativeNameParser
+            .ParseEntries(sans)
+            .Select(SubjectAlternativeNameParser.ToGeneralName)
             .ToArray();
 
         GeneralNames subjectAlternativeNames = new(generalNames);
