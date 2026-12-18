@@ -31,7 +31,7 @@ public static class OwnerOnlyFile
     public static void WriteAllBytes(string path, byte[] content)
     {
         string? newFilePath = GetNewFilePath(path);
-        if (newFilePath == null || IsWindowsNetworkPath(path))
+        if (newFilePath == null || IsOnWindowsShare(newFilePath))
         {
             File.WriteAllBytes(path, content);
             return;
@@ -99,7 +99,7 @@ public static class OwnerOnlyFile
         }
 
         string fullPath = Path.GetFullPath(path);
-        if (IsWindowsNetworkPath(fullPath))
+        if (IsOnWindowsShare(fullPath))
         {
             Directory.CreateDirectory(fullPath);
             return;
@@ -141,6 +141,13 @@ public static class OwnerOnlyFile
         try
         {
             string fullPath = Path.GetFullPath(path);
+            if (
+                fullPath.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase)
+                || fullPath.StartsWith(@"\\.\UNC\", StringComparison.OrdinalIgnoreCase)
+            )
+            {
+                return true;
+            }
             if (new Uri(fullPath).IsUnc)
             {
                 return true;
@@ -150,6 +157,34 @@ public static class OwnerOnlyFile
                 && new DriveInfo(root).DriveType == DriveType.Network;
         }
         catch (Exception ex) when (ex is ArgumentException or UriFormatException or IOException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/>, or the folder it goes into once a link there is
+    /// followed, is on a share: a local junction or symbolic link can lead to one.
+    /// </summary>
+    private static bool IsOnWindowsShare(string path)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return false;
+        }
+        if (IsWindowsNetworkPath(path))
+        {
+            return true;
+        }
+        try
+        {
+            string? folder = Path.GetDirectoryName(Path.GetFullPath(path));
+            FileSystemInfo? target = string.IsNullOrEmpty(folder)
+                ? null
+                : new DirectoryInfo(folder).ResolveLinkTarget(returnFinalTarget: true);
+            return target != null && IsWindowsNetworkPath(target.FullName);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             return false;
         }

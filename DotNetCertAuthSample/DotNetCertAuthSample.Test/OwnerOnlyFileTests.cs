@@ -155,6 +155,8 @@ public sealed class OwnerOnlyFileTests : IDisposable
     [Theory]
     [InlineData(@"\\fileserver\certs\app.pfx", true)]
     [InlineData(@"\\fileserver.contoso.com\certs$\sub\app_password.txt", true)]
+    [InlineData(@"\\?\UNC\fileserver\certs\app.pfx", true)]
+    [InlineData(@"C:\certs\app.pfx", false)]
     public void Share_Paths_Are_Recognised(string path, bool expected)
     {
         if (!OperatingSystem.IsWindows())
