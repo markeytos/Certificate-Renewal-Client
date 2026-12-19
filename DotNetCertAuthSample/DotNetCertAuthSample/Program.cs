@@ -1,5 +1,6 @@
 ﻿using System.Runtime.InteropServices;
 using CommandLine;
+using DotNetCertAuthSample.Agent;
 using DotNetCertAuthSample.Managers;
 using DotNetCertAuthSample.Models;
 using DotNetCertAuthSample.Services;
@@ -49,6 +50,7 @@ public class Program
             systemInfoService,
             settingsService
         );
+        AgentSpawnArgModel? agentSpawnArgs = null;
         int result = Parser
             .Default.ParseArguments<
                 RenewArgModel,
@@ -57,7 +59,8 @@ public class Program
                 CreateDCCertificate,
                 SCEPArgModel,
                 RenewAllArgModel,
-                EnrollArgModel
+                EnrollArgModel,
+                AgentSpawnArgModel
             >(args)
             .MapResult(
                 (RenewArgModel operation) => certificateManager.InitializeManager(operation),
@@ -67,8 +70,17 @@ public class Program
                 (SCEPArgModel operation) => certificateManager.InitializeManager(operation),
                 (RenewAllArgModel operation) => certificateManager.InitializeManager(operation),
                 (EnrollArgModel operation) => certificateManager.InitializeManager(operation),
+                (AgentSpawnArgModel operation) =>
+                {
+                    agentSpawnArgs = operation;
+                    return 0;
+                },
                 errs => certificateManager.ProcessError(errs)
             );
+        if (result == 0 && agentSpawnArgs != null)
+        {
+            return await AgentSpawnRunner.RunAsync(agentSpawnArgs);
+        }
         if (result == 0)
         {
             result = await certificateManager.CallCertActionAsync();
