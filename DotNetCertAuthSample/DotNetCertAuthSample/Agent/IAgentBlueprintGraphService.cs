@@ -230,7 +230,23 @@ public sealed class AgentBlueprintGraphService(HttpClient graphClient) : IAgentB
             );
         }
 
-        return JsonNode.Parse(readContent)?["keyCredentials"]?.DeepClone().AsArray() ?? [];
+        // the PATCH replaces the whole collection, so a read that can't be trusted to hold every
+        // existing key must stop here rather than drop the keys it is missing
+        if (JsonNode.Parse(readContent)?["keyCredentials"] is not JsonArray keyCredentials)
+        {
+            throw new AgentUserErrorException(
+                "Microsoft Graph did not return the certificates of the agent identity blueprint, "
+                    + "so its credentials were left unchanged."
+            );
+        }
+        if (keyCredentials.Any(keyCredential => keyCredential?["key"] is not JsonValue))
+        {
+            throw new AgentUserErrorException(
+                "Microsoft Graph returned a certificate of the agent identity blueprint without "
+                    + "its key, so its credentials were left unchanged."
+            );
+        }
+        return keyCredentials.DeepClone().AsArray();
     }
 
     private async Task UpdateBlueprintKeyCredentialsAsync(
